@@ -1,0 +1,1378 @@
+# Script-level constants
+$script:MENU_CANCELLED = -1
+$script:MENU_CREATE_NEW = -2
+$script:MENU_REMOVE_OFFSET = -1000
+
+# Compiled regex patterns for performance
+$script:InvalidFolderCharsRegex = [regex]::new('[/\\:*?"<>|]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:PathTraversalRegex = [regex]::new('[\\/]|\.\.', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+
+# Helper function to convert UNC paths to mapped drive paths
+function ConvertTo-MappedPath {
+    <#
+    .SYNOPSIS
+        Converts UNC paths to mapped drive letter paths.
+
+    .DESCRIPTION
+        Attempts to convert a UNC path (e.g., \\Mac\Home\Documents) to a mapped drive
+        letter path (e.g., Z:\Documents) by finding network drives that map to the same
+        UNC share root. Prefers the current working directory's drive if applicable.
+
+    .PARAMETER InputPath
+        The path to convert. Can be a UNC path or already a local drive path.
+
+    .EXAMPLE
+        ConvertTo-MappedPath -InputPath "\\Mac\Home\Documents\PowerShell"
+        Returns "Z:\Documents\PowerShell" if Z: is mapped to \\Mac\Home
+
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$InputPath
+    )
+
+    # Normalize the path - handle both forward slashes and backslashes
+    $normalizedPath = $InputPath -replace '/', '\'
+
+    # If it's already a local path (e.g., C:\, Z:\), return as-is
+    if ($normalizedPath -match '^[A-Z]:\\') {
+        return $normalizedPath
+    }
+
+    # Ensure UNC path starts with \\
+    if (-not $normalizedPath.StartsWith('\\')) {
+        $normalizedPath = '\\' + $normalizedPath
+    }
+
+    # Extract the share root (e.g., \\Mac\Home)
+    $pathParts = $normalizedPath -split '\\' -ne ''
+    if ($pathParts.Count -lt 2) {
+        return $normalizedPath
+    }
+
+    $shareRoot = '\\' + ($pathParts[0..1] -join '\')
+
+    # Find all mapped drives that match this UNC root
+    $allMappedDrives = Get-PSDrive -PSProvider FileSystem | Where-Object {
+        $_.DisplayRoot -and $_.DisplayRoot.TrimEnd('\').TrimEnd([char]0) -ieq $shareRoot.TrimEnd('\')
+    }
+
+    # Prefer the current working directory's drive letter if it maps to the same share
+    $currentDrive = (Get-Location).Drive.Name
+    $mapped = $allMappedDrives | Where-Object { $_.Name -eq $currentDrive } | Select-Object -First 1
+
+    # If current drive doesn't match, use the first one alphabetically
+    if (-not $mapped) {
+        $mapped = $allMappedDrives | Sort-Object Name | Select-Object -First 1
+    }
+
+    if ($mapped) {
+        # Replace the UNC share root with the mapped drive letter
+        $relativePath = $normalizedPath.Substring($shareRoot.Length).TrimStart('\')
+        return Join-Path "$($mapped.Name):" $relativePath
+    }
+
+    # No mapped drive found, return original path
+    return $normalizedPath
+}
+
+# Helper function to convert branch names to safe folder names
+function ConvertTo-SafeFolderName {
+    <#
+    .SYNOPSIS
+        Converts a branch name to a safe folder name.
+
+    .DESCRIPTION
+        Sanitizes a Git branch name by replacing invalid file system characters with hyphens,
+        removing leading/trailing hyphens and spaces, and collapsing multiple consecutive hyphens.
+
+    .PARAMETER BranchName
+        The branch name to sanitize.
+
+    .EXAMPLE
+        ConvertTo-SafeFolderName -BranchName "feature/add-new-feature"
+        Returns "feature-add-new-feature"
+
+    .OUTPUTS
+        System.String
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$BranchName
+    )
+
+    # Replace invalid folder name characters with hyphens using compiled regex
+    $safeName = $script:InvalidFolderCharsRegex.Replace($BranchName, '-')
+
+    # Remove leading/trailing hyphens and spaces
+    $safeName = $safeName.Trim('-').Trim()
+
+    # Replace multiple consecutive hyphens with a single hyphen
+    $safeName = $safeName -replace '-+', '-'
+
+    return $safeName
+}
+
+# Helper function to get all available Git locations (repositories and worktrees)
+function Get-GitLocations {
+    <#
+    .SYNOPSIS
+        Gets all available Git repositories and worktrees.
+
+    .DESCRIPTION
+        Discovers all Git repositories in the base path and their associated worktrees.
+        Returns objects with Name (folder name) and Path (full path) properties.
+
+    .PARAMETER BasePath
+        The base directory to search for Git repositories. Defaults to $env:JUNIPER_ROOT\Code
+        if available, otherwise returns an empty array.
+
+    .EXAMPLE
+        Get-GitLocations
+        Returns all repositories and worktrees from the default location.
+
+    .EXAMPLE
+        Get-GitLocations -BasePath "C:\Projects"
+        Returns all repositories and worktrees from C:\Projects.
+
+    .OUTPUTS
+        PSCustomObject[] - Array of objects with Name and Path properties.
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject[]])]
+    param (
+        [Parameter(Mandatory=$false)]
+        [string]$BasePath = $(if ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" } else { $null })
+    )
+
+    if (-not $BasePath -or -not (Test-Path $BasePath)) {
+        return @()
+    }
+
+    $locations = @{}
+
+    # Find all repositories (directories with .git)
+    Get-ChildItem -Path $BasePath -Directory | Where-Object {
+        Test-Path (Join-Path $_.FullName ".git")
+    } | ForEach-Object {
+        $repo = $_
+        $locations[$repo.Name] = $repo.FullName
+
+        # Get worktrees for this repo
+        $worktreeOutput = git -C $repo.FullName worktree list --porcelain 2>$null
+        if ($LASTEXITCODE -eq 0 -and $worktreeOutput) {
+            foreach ($line in $worktreeOutput) {
+                if ($line -match '^worktree (.+)$') {
+                    $wtPath = $matches[1]
+                    $wtName = Split-Path -Leaf $wtPath
+                    # Only add if it's different from the repo itself
+                    if ($wtName -ne $repo.Name) {
+                        $locations[$wtName] = $wtPath
+                    }
+                }
+            }
+        }
+    }
+
+    # Return as array of objects sorted by name
+    $locations.GetEnumerator() | ForEach-Object {
+        [PSCustomObject]@{ Name = $_.Key; Path = $_.Value }
+    } | Sort-Object Name
+}
+
+# Function to switch directly to a Git repository or worktree by name
+function Set-GitLocation {
+    <#
+    .SYNOPSIS
+        Switches to a Git repository or worktree by folder name, or shows interactive menu.
+
+    .DESCRIPTION
+        Unified function for git navigation. When called with a name, switches directly
+        to that repository or worktree using tab completion. When called without arguments,
+        shows an interactive menu for selection.
+
+    .PARAMETER Name
+        The folder name of the repository or worktree to switch to.
+        Supports tab completion for available locations.
+        If not provided, shows an interactive menu.
+
+    .EXAMPLE
+        Set-GitLocation
+        Shows the interactive menu to select a repository or worktree.
+
+    .EXAMPLE
+        Set-GitLocation juniper-trauma
+        Switches to the juniper-trauma repository.
+
+    .EXAMPLE
+        Set-GitLocation juniper-trauma-feature-branch
+        Switches to the juniper-trauma-feature-branch worktree.
+
+    .NOTES
+        Press Tab to autocomplete available repository and worktree names.
+        The tooltip shows the full path for each option.
+
+    .OUTPUTS
+        None. Changes the current directory to the specified location.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$false, Position=0)]
+        [ArgumentCompleter({
+            param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+
+            $locations = Get-GitLocations
+            $locations | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new(
+                    $_.Name,
+                    $_.Name,
+                    'ParameterValue',
+                    $_.Path  # Tooltip shows full path
+                )
+            }
+        })]
+        [ValidateScript({
+            if ([string]::IsNullOrWhiteSpace($_)) { return $true }
+            $locations = Get-GitLocations
+            if ($locations.Name -contains $_) { $true }
+            else { throw "Unknown git location: $_. Use tab completion to see available options." }
+        })]
+        [string]$Name
+    )
+
+    # If no name provided, show interactive menu
+    if ([string]::IsNullOrWhiteSpace($Name)) {
+        Select-GitWorktree
+        return
+    }
+
+    $location = Get-GitLocations | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+
+    if (-not $location) {
+        Write-Error "Location not found: $Name"
+        return
+    }
+
+    $targetPath = ConvertTo-MappedPath -InputPath $location.Path
+    Set-Location $targetPath
+
+    # Approve dotenv directory
+    try {
+        if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
+            Approve-DotenvDir -Path $targetPath -ErrorAction SilentlyContinue | Out-Null
+            Write-Verbose "Approved dotenv directory: $targetPath"
+        }
+    }
+    catch {
+        Write-Debug "Could not approve dotenv directory '$targetPath': $_"
+    }
+
+    Write-Host "Switched to: " -NoNewline -ForegroundColor Green
+    Write-Host "$targetPath" -ForegroundColor White
+
+    # Show branch info
+    try {
+        $branch = git branch --show-current 2>$null
+        if ($LASTEXITCODE -eq 0 -and $branch) {
+            Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+            Write-Host "$branch" -ForegroundColor Green
+        }
+    }
+    catch {
+        Write-Debug "Could not get branch info: $_"
+    }
+}
+
+# Function to display an interactive menu with arrow key navigation
+function Show-InteractiveMenu {
+    <#
+    .SYNOPSIS
+        Displays an interactive menu with arrow key navigation.
+
+    .DESCRIPTION
+        Shows a terminal-based menu allowing users to navigate with arrow keys, select items
+        with Enter, cancel with Esc, and optionally create/remove items with +/- keys.
+
+    .PARAMETER Items
+        Array of menu items to display. Each item should have a 'Display' property.
+
+    .PARAMETER Title
+        Title to display above the menu. Default is "Select an option:".
+
+    .PARAMETER DefaultIndex
+        Index of the initially selected item. Default is 0.
+
+    .PARAMETER EnableWorktreeOps
+        Enable worktree operations (+ to create, - to remove). Default is $false.
+
+    .EXAMPLE
+        $items = @(
+            [PSCustomObject]@{ Display = "Option 1"; Value = 1 }
+            [PSCustomObject]@{ Display = "Option 2"; Value = 2 }
+        )
+        $selection = Show-InteractiveMenu -Items $items -Title "Choose:"
+
+    .OUTPUTS
+        System.Int32 - Returns the selected index, or -1 if cancelled, -2 for create new,
+        or -(1000 + index) for remove operation.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNull()]
+        [ValidateCount(1, [int]::MaxValue)]
+        [array]$Items,
+
+        [Parameter(Mandatory=$false)]
+        [string]$Title = "Select an option:",
+
+        [Parameter(Mandatory=$false)]
+        [ValidateRange(0, [int]::MaxValue)]
+        [int]$DefaultIndex = 0,
+
+        [Parameter(Mandatory=$false)]
+        [bool]$EnableWorktreeOps = $false
+    )
+
+    $selectedIndex = [int]$DefaultIndex
+    $totalItems = $Items.Count
+    $lastDisplayLines = 0  # Initialize explicitly
+
+    # Save original cursor state and hide cursor during menu display
+    $originalCursorVisible = [Console]::CursorVisible
+    [Console]::CursorVisible = $false
+
+    try {
+        while ($true) {
+            # Clear the menu area (move cursor up and clear lines)
+            if ($lastDisplayLines -gt 0) {
+                for ($i = 0; $i -lt $lastDisplayLines; $i++) {
+                    Write-Host "`r$(' ' * [Console]::WindowWidth)" -NoNewline
+                    [Console]::SetCursorPosition(0, [Console]::CursorTop - 1)
+                }
+                [Console]::SetCursorPosition(0, [Console]::CursorTop)
+            }
+
+            # Display title
+            Write-Host $Title -ForegroundColor Cyan
+            $displayLines = 1
+
+            # Display menu items
+            for ($i = 0; $i -lt $totalItems; $i++) {
+                $item = $Items[$i]
+                $prefix = if ($i -eq $selectedIndex) { ">" } else { " " }
+
+                if ($i -eq $selectedIndex) {
+                    Write-Host "$prefix [$i] " -NoNewline -ForegroundColor Yellow
+                    Write-Host "$($item.Display)" -ForegroundColor Black -BackgroundColor White
+                } else {
+                    Write-Host "$prefix [$i] $($item.Display)" -ForegroundColor Gray
+                }
+                $displayLines++
+            }
+
+            # Display help text
+            if ($EnableWorktreeOps) {
+                Write-Host "`nUse Arrow Keys to navigate, Enter to select, + to create new, - to remove, Esc to cancel" -ForegroundColor DarkGray
+            } else {
+                Write-Host "`nUse Arrow Keys to navigate, Enter to select, Esc to cancel" -ForegroundColor DarkGray
+            }
+            $displayLines += 2
+
+            $lastDisplayLines = $displayLines
+
+            # Read key input
+            $key = $host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+
+            switch ($key.VirtualKeyCode) {
+                38 {  # Up Arrow
+                    $selectedIndex = if ($selectedIndex -gt 0) { $selectedIndex - 1 } else { $totalItems - 1 }
+                }
+                40 {  # Down Arrow
+                    $selectedIndex = if ($selectedIndex -lt ($totalItems - 1)) { $selectedIndex + 1 } else { 0 }
+                }
+                13 {  # Enter
+                    [Console]::CursorVisible = $originalCursorVisible
+                    return $selectedIndex
+                }
+                27 {  # Escape
+                    [Console]::CursorVisible = $originalCursorVisible
+                    return $script:MENU_CANCELLED
+                }
+                107 {  # Numpad Plus (+) - Create new worktree
+                    if ($EnableWorktreeOps) {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_CREATE_NEW
+                    }
+                }
+                187 {  # Equals key (Shift + = makes +) - Create new worktree
+                    if ($EnableWorktreeOps) {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_CREATE_NEW
+                    }
+                }
+                189 {  # Minus key (-) - Remove worktree
+                    if ($EnableWorktreeOps) {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_REMOVE_OFFSET - $selectedIndex
+                    }
+                }
+                109 {  # Numpad Minus (-) - Remove worktree
+                    if ($EnableWorktreeOps) {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_REMOVE_OFFSET - $selectedIndex
+                    }
+                }
+                default {
+                    # Get the character
+                    $char = $key.Character
+
+                    # Check for '+' character FIRST (highest priority) - Create new worktree
+                    if ($EnableWorktreeOps -and $char -eq '+') {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_CREATE_NEW
+                    }
+                    # Check for '-' character - Remove worktree
+                    elseif ($EnableWorktreeOps -and $char -eq '-') {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_REMOVE_OFFSET - $selectedIndex
+                    }
+                    # Check for 'c' or 'C' to cancel
+                    elseif ($char -eq 'c' -or $char -eq 'C') {
+                        [Console]::CursorVisible = $originalCursorVisible
+                        return $script:MENU_CANCELLED
+                    }
+                    # Check if it's a numeric hotkey (0-9)
+                    elseif ($char -match '^\d$') {
+                        $hotkeyIndex = [int]$char
+                        if ($hotkeyIndex -ge 0 -and $hotkeyIndex -lt $totalItems) {
+                            [Console]::CursorVisible = $originalCursorVisible
+                            return $hotkeyIndex
+                        }
+                    }
+                    # Check if it's a letter hotkey (a-z for indices 10+)
+                    elseif ($char -match '^[a-z]$') {
+                        $hotkeyIndex = 10 + ([int][char]$char - 97)
+                        if ($hotkeyIndex -ge 0 -and $hotkeyIndex -lt $totalItems) {
+                            [Console]::CursorVisible = $originalCursorVisible
+                            return $hotkeyIndex
+                        }
+                    }
+                }
+            }
+        }
+    }
+    finally {
+        # Always restore original cursor visibility
+        [Console]::CursorVisible = $originalCursorVisible
+    }
+}
+
+# Function to list and select from available Git repositories
+function Select-GitRepository {
+    <#
+    .SYNOPSIS
+        Lists and allows selection from available Git repositories.
+
+    .DESCRIPTION
+        Searches for Git repositories (directories containing .git folders) in the specified
+        base path and presents an interactive menu for selection. Switches to the selected
+        repository and shows current branch information.
+
+    .PARAMETER BasePath
+        The base directory to search for Git repositories. Defaults to $env:JUNIPER_ROOT\Code
+        if available, otherwise uses the current directory.
+
+    .EXAMPLE
+        Select-GitRepository
+        Searches for repositories in the default location.
+
+    .EXAMPLE
+        Select-GitRepository -BasePath "C:\Projects"
+        Searches for repositories in C:\Projects.
+
+    .OUTPUTS
+        None. Changes the current directory to the selected repository.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$false)]
+        [ValidateScript({ Test-Path $_ -PathType Container })]
+        [string]$BasePath = $(
+            if ($env:JUNIPER_ROOT) {
+                Join-Path $env:JUNIPER_ROOT "Code"
+            } else {
+                Get-Location
+            }
+        )
+    )
+
+    # Check if base path exists
+    if (-not (Test-Path $BasePath)) {
+        Write-Error "Base path does not exist: $BasePath"
+        return
+    }
+
+    # Find all directories that contain a .git folder
+    Write-Host "`nSearching for Git repositories in $BasePath..." -ForegroundColor Cyan
+    $gitRepos = Get-ChildItem -Path $BasePath -Directory | Where-Object {
+        Test-Path (Join-Path $_.FullName ".git")
+    } | Sort-Object Name
+
+    if ($gitRepos.Count -eq 0) {
+        Write-Error "No Git repositories found in $BasePath"
+        return
+    }
+
+    # Display header
+    Write-Host "`nAvailable Git Repositories:" -ForegroundColor Cyan
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+
+    # Build menu items
+    $menuItems = @()
+    for ($i = 0; $i -lt $gitRepos.Count; $i++) {
+        $repo = $gitRepos[$i]
+        $displayPath = $repo.FullName
+
+        # Try to get current branch for this repo
+        $branch = ""
+        try {
+            Push-Location $repo.FullName
+            $branchOutput = git branch --show-current 2>$null
+            $gitExitCode = $LASTEXITCODE
+            if ($gitExitCode -eq 0 -and $branchOutput) {
+                $branch = $branchOutput
+            }
+        }
+        catch {
+            Write-Debug "Failed to get branch for $($repo.FullName): $_"
+        }
+        finally {
+            if ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
+                Pop-Location
+            }
+        }
+
+        # Display formatted information
+        Write-Host "[$i] " -NoNewline -ForegroundColor Yellow
+        Write-Host "$($repo.Name)" -ForegroundColor White
+        Write-Host "    Path: " -NoNewline -ForegroundColor Gray
+        Write-Host "$displayPath" -ForegroundColor DarkGray
+        if ($branch) {
+            Write-Host "    Branch: " -NoNewline -ForegroundColor Gray
+            Write-Host "$branch" -ForegroundColor Green
+        }
+
+        # Create menu item for interactive selection
+        $branchInfo = if ($branch) { " - Branch: $branch" } else { "" }
+        $menuItems += [PSCustomObject]@{
+            Display = "$($repo.Name)$branchInfo"
+            Index = $i
+            Repository = $repo
+        }
+    }
+
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host ""
+
+    # Use interactive menu for selection
+    $selection = Show-InteractiveMenu -Items $menuItems -Title "Select a repository:" -DefaultIndex 0
+
+    # Handle Cancel
+    if ($selection -eq $script:MENU_CANCELLED) {
+        Write-Host "Cancelled" -ForegroundColor Yellow
+        return
+    }
+
+    # Switch to selected repository
+    $selectedRepo = $gitRepos[$selection]
+    $targetPath = $selectedRepo.FullName
+
+    Set-Location $targetPath
+    Write-Host "`nSwitched to: " -NoNewline -ForegroundColor Green
+    Write-Host "$targetPath" -ForegroundColor White
+
+    # Approve dotenv directory for this repository
+    try {
+        if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
+            Approve-DotenvDir -Path $targetPath -ErrorAction SilentlyContinue | Out-Null
+            Write-Verbose "Approved dotenv directory: $targetPath"
+        }
+    }
+    catch {
+        Write-Debug "Could not approve dotenv directory '$targetPath': $_"
+    }
+
+    # Show current branch if available
+    try {
+        $branch = git branch --show-current 2>$null
+        $gitExitCode = $LASTEXITCODE
+        if ($gitExitCode -eq 0 -and $branch) {
+            Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+            Write-Host "$branch" -ForegroundColor Green
+        }
+    }
+    catch {
+        Write-Debug "Could not get branch info: $_"
+    }
+}
+
+# Function to initialize a git worktree with dependencies
+function Initialize-GitWorktree {
+    <#
+    .SYNOPSIS
+        Initializes a Git worktree by restoring all project dependencies.
+
+    .DESCRIPTION
+        Automatically detects and restores various project dependencies including:
+        - .NET local tools (dotnet tool restore)
+        - Paket dependencies (dotnet paket restore)
+        - NuGet packages (dotnet restore)
+        - NPM packages (npm install)
+
+    .PARAMETER WorktreePath
+        The path to the worktree to initialize.
+
+    .EXAMPLE
+        Initialize-GitWorktree -WorktreePath "C:\Projects\MyRepo-feature"
+        Initializes all dependencies for the specified worktree.
+
+    .OUTPUTS
+        None. Displays status messages during initialization.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [ValidateScript({ Test-Path $_ -PathType Container })]
+        [string]$WorktreePath
+    )
+
+    Write-Host "`n" -NoNewline
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host "Initializing Worktree Dependencies" -ForegroundColor Cyan
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host ""
+
+    $originalLocation = Get-Location
+
+    try {
+        Set-Location $WorktreePath
+
+        $hasErrors = $false
+
+        # 1. Restore .NET tools
+        if (Test-Path ".config/dotnet-tools.json") {
+            Write-Host "🔧 Restoring .NET tools..." -ForegroundColor Cyan
+            try {
+                $output = dotnet tool restore 2>&1
+                $exitCode = $LASTEXITCODE
+                if ($exitCode -eq 0) {
+                    Write-Host "✅ Restored .NET tools" -ForegroundColor Green
+                    Write-Verbose ($output | Out-String)
+                } else {
+                    Write-Host "⚠️  Warning: dotnet tool restore failed (exit code: $exitCode)" -ForegroundColor Yellow
+                    Write-Verbose ($output | Out-String)
+                    $hasErrors = $true
+                }
+            }
+            catch {
+                Write-Host "⚠️  Warning: Failed to restore .NET tools: $_" -ForegroundColor Yellow
+                $hasErrors = $true
+            }
+        }
+
+        # 2. Restore Paket dependencies
+        if ((Test-Path "paket.dependencies") -or (Test-Path ".paket")) {
+            Write-Host "🔧 Restoring Paket dependencies..." -ForegroundColor Cyan
+            try {
+                $output = dotnet paket restore 2>&1
+                $exitCode = $LASTEXITCODE
+                if ($exitCode -eq 0) {
+                    Write-Host "✅ Restored Paket dependencies" -ForegroundColor Green
+                    Write-Verbose ($output | Out-String)
+                } else {
+                    Write-Host "⚠️  Warning: dotnet paket restore failed (exit code: $exitCode)" -ForegroundColor Yellow
+                    Write-Verbose ($output | Out-String)
+                    $hasErrors = $true
+                }
+            }
+            catch {
+                Write-Host "⚠️  Warning: Failed to restore Paket dependencies: $_" -ForegroundColor Yellow
+                $hasErrors = $true
+            }
+        }
+
+        # 3. Restore solution/NuGet packages
+        $solutionFiles = Get-ChildItem -Path . -Filter "*.sln" -File
+        if ($solutionFiles.Count -gt 0) {
+            $solutionName = $solutionFiles[0].Name
+            Write-Host "🔧 Restoring solution: $solutionName..." -ForegroundColor Cyan
+            try {
+                $output = dotnet restore $solutionName 2>&1
+                $exitCode = $LASTEXITCODE
+                if ($exitCode -eq 0) {
+                    Write-Host "✅ Restored solution packages" -ForegroundColor Green
+                    Write-Verbose ($output | Out-String)
+                } else {
+                    Write-Host "⚠️  Warning: dotnet restore failed (exit code: $exitCode)" -ForegroundColor Yellow
+                    Write-Verbose ($output | Out-String)
+                    $hasErrors = $true
+                }
+            }
+            catch {
+                Write-Host "⚠️  Warning: Failed to restore solution: $_" -ForegroundColor Yellow
+                $hasErrors = $true
+            }
+        }
+
+        # 4. Install npm dependencies (for websites)
+        if (Test-Path "package.json") {
+            Write-Host "🔧 Installing npm dependencies..." -ForegroundColor Cyan
+            try {
+                $output = npm install 2>&1
+                $exitCode = $LASTEXITCODE
+                if ($exitCode -eq 0) {
+                    Write-Host "✅ Installed npm dependencies" -ForegroundColor Green
+                    Write-Verbose ($output | Out-String)
+                } else {
+                    Write-Host "⚠️  Warning: npm install failed (exit code: $exitCode)" -ForegroundColor Yellow
+                    Write-Verbose ($output | Out-String)
+                    $hasErrors = $true
+                }
+            }
+            catch {
+                Write-Host "⚠️  Warning: Failed to install npm dependencies: $_" -ForegroundColor Yellow
+                $hasErrors = $true
+            }
+        }
+
+        Write-Host ""
+        if (-not $hasErrors) {
+            Write-Host "✅ All dependencies initialized successfully!" -ForegroundColor Green
+        } else {
+            Write-Host "⚠️  Initialization completed with some warnings" -ForegroundColor Yellow
+        }
+        Write-Host ""
+    }
+    finally {
+        Set-Location $originalLocation
+    }
+}
+
+# Function to create a new git worktree
+function New-GitWorktree {
+    <#
+    .SYNOPSIS
+        Creates a new Git worktree from a base worktree.
+
+    .DESCRIPTION
+        Interactively creates a new Git worktree with a new or existing branch.
+        Automatically copies configuration files (.env, CLAUDE.md, .claude) and
+        initializes project dependencies in the new worktree.
+
+    .PARAMETER BaseWorktree
+        The base worktree object containing branch information.
+
+    .PARAMETER RepositoryRoot
+        The root path of the Git repository.
+
+    .EXAMPLE
+        New-GitWorktree -BaseWorktree $worktree -RepositoryRoot "C:\Projects\MyRepo"
+        Creates a new worktree based on the specified base worktree.
+
+    .OUTPUTS
+        None. Creates a new worktree directory and switches to it.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNull()]
+        [PSCustomObject]$BaseWorktree,
+
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [ValidateScript({ Test-Path $_ -PathType Container })]
+        [string]$RepositoryRoot
+    )
+
+    Write-Host "`n" -NoNewline
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host "Create New Git Worktree" -ForegroundColor Cyan
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+
+    # Get base branch
+    $baseBranch = $BaseWorktree.Branch
+    if (-not $baseBranch -or $baseBranch -eq '(detached HEAD)') {
+        Write-Error "Cannot create a new worktree from a detached HEAD. Please checkout a branch first using: git checkout <branch-name>"
+        return
+    }
+
+    Write-Host "Base branch: " -NoNewline -ForegroundColor Gray
+    Write-Host "$baseBranch" -ForegroundColor Green
+    Write-Host ""
+
+    # Prompt for new branch name
+    $newBranch = Read-Host "Enter new branch name"
+    if ([string]::IsNullOrWhiteSpace($newBranch)) {
+        Write-Host "Cancelled: No branch name provided" -ForegroundColor Yellow
+        return
+    }
+
+    # Check if branch already exists
+    $branchExists = $false
+    try {
+        $existingBranches = git branch -a 2>&1
+        $gitExitCode = $LASTEXITCODE
+        if ($gitExitCode -eq 0) {
+            $branchMatch = $existingBranches | Where-Object {
+                $_ -match "^\s*\*?\s*$([regex]::Escape($newBranch))$" -or
+                $_ -match "remotes/.+/$([regex]::Escape($newBranch))$"
+            }
+            if ($branchMatch) {
+                $branchExists = $true
+                Write-Host "Branch '$newBranch' already exists. Will create worktree for existing branch." -ForegroundColor Yellow
+            }
+        }
+    }
+    catch {
+        Write-Debug "Could not verify if branch exists: $_"
+    }
+
+    # Generate default folder name from sanitized branch name, prefixed with repo name
+    $repoFolderName = Split-Path -Leaf $RepositoryRoot
+    $safeBranchName = ConvertTo-SafeFolderName -BranchName $newBranch
+    $defaultFolderName = "$repoFolderName-$safeBranchName"
+    Write-Host "Default folder name: " -NoNewline -ForegroundColor Gray
+    Write-Host "$defaultFolderName" -ForegroundColor DarkGray
+    Write-Host ""
+
+    # Prompt for folder name with path injection protection
+    $folderNameInput = Read-Host "Enter folder name (press Enter to use default)"
+    $folderName = if ([string]::IsNullOrWhiteSpace($folderNameInput)) {
+        $defaultFolderName
+    } else {
+        # Validate no path separators or traversal sequences
+        if ($script:PathTraversalRegex.IsMatch($folderNameInput)) {
+            Write-Error "Folder name cannot contain path separators or '..' sequences"
+            return
+        }
+        # Sanitize through safe folder name function
+        ConvertTo-SafeFolderName -BranchName $folderNameInput
+    }
+
+    # Determine parent directory (same directory as the repository root)
+    $parentDir = Split-Path -Parent $RepositoryRoot
+    $newWorktreePath = Join-Path $parentDir $folderName
+
+    # Convert to mapped path if applicable
+    $displayPath = ConvertTo-MappedPath -InputPath $newWorktreePath
+
+    Write-Host ""
+    Write-Host "Creating worktree:" -ForegroundColor Cyan
+    Write-Host "  Branch: " -NoNewline -ForegroundColor Gray
+    Write-Host "$newBranch" -ForegroundColor White
+    Write-Host "  Path: " -NoNewline -ForegroundColor Gray
+    Write-Host "$displayPath" -ForegroundColor White
+    if (-not $branchExists) {
+        Write-Host "  From: " -NoNewline -ForegroundColor Gray
+        Write-Host "$baseBranch" -ForegroundColor Green
+    }
+    Write-Host ""
+
+    # Create the worktree (let git handle path conflicts)
+    try {
+        if ($branchExists) {
+            # Branch exists, checkout existing branch
+            $output = git worktree add $newWorktreePath $newBranch 2>&1
+        } else {
+            # Branch doesn't exist, create new branch from base
+            $output = git worktree add -b $newBranch $newWorktreePath $baseBranch 2>&1
+        }
+
+        $gitExitCode = $LASTEXITCODE
+        if ($gitExitCode -ne 0) {
+            if ($output -match 'already exists') {
+                Write-Error "Folder already exists at: $displayPath"
+            } else {
+                Write-Error "Failed to create worktree: $output"
+            }
+            return
+        }
+
+        Write-Host "Worktree created successfully!" -ForegroundColor Green
+        Write-Host ""
+
+        # Copy .env file from base worktree if it exists
+        $baseEnvFile = Join-Path $RepositoryRoot ".env"
+        $newEnvFile = Join-Path $newWorktreePath ".env"
+
+        if (Test-Path $baseEnvFile) {
+            try {
+                Copy-Item -Path $baseEnvFile -Destination $newEnvFile -Force
+                Write-Host "Copied .env file to new worktree" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not copy .env file: $_"
+            }
+        }
+
+        # Copy CLAUDE.md from base worktree if it exists
+        $baseClaudeMd = Join-Path $RepositoryRoot "CLAUDE.md"
+        $newClaudeMd = Join-Path $newWorktreePath "CLAUDE.md"
+
+        if (Test-Path $baseClaudeMd) {
+            try {
+                Copy-Item -Path $baseClaudeMd -Destination $newClaudeMd -Force
+                Write-Host "Copied CLAUDE.md to new worktree" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not copy CLAUDE.md: $_"
+            }
+        }
+
+        # Copy .claude directory from base worktree if it exists
+        $baseClaudeDir = Join-Path $RepositoryRoot ".claude"
+        $newClaudeDir = Join-Path $newWorktreePath ".claude"
+
+        if (Test-Path $baseClaudeDir) {
+            try {
+                Copy-Item -Path $baseClaudeDir -Destination $newClaudeDir -Recurse -Force
+                Write-Host "Copied .claude directory to new worktree" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not copy .claude directory: $_"
+            }
+        }
+
+        # Approve dotenv directory for the new worktree
+        try {
+            if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
+                $mappedPath = ConvertTo-MappedPath -InputPath $newWorktreePath
+                Approve-DotenvDir -Path $mappedPath -ErrorAction SilentlyContinue | Out-Null
+                Write-Verbose "Approved dotenv directory: $mappedPath"
+            }
+        }
+        catch {
+            Write-Debug "Could not approve dotenv directory '$mappedPath': $_"
+        }
+
+        # Initialize the worktree with dependencies
+        Initialize-GitWorktree -WorktreePath $displayPath
+
+        # Switch to the new worktree
+        Set-Location $displayPath
+        Write-Host "Switched to: " -NoNewline -ForegroundColor Green
+        Write-Host "$displayPath" -ForegroundColor White
+        Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+        Write-Host "$newBranch" -ForegroundColor Green
+    }
+    catch {
+        Write-Error "Failed to create worktree: $_"
+        return
+    }
+}
+
+# Function to remove a git worktree
+function Remove-GitWorktree {
+    <#
+    .SYNOPSIS
+        Removes a Git worktree after validation.
+
+    .DESCRIPTION
+        Safely removes a Git worktree by performing checks for uncommitted changes,
+        verifying it's not the main worktree, and prompting for confirmation.
+        Also removes the worktree directory from the file system.
+
+    .PARAMETER SelectedWorktree
+        The worktree object to remove.
+
+    .PARAMETER AllWorktrees
+        Array of all worktrees (used to prevent removing the main worktree).
+
+    .PARAMETER SelectedIndex
+        Index of the selected worktree in the list.
+
+    .EXAMPLE
+        Remove-GitWorktree -SelectedWorktree $wt -AllWorktrees $all -SelectedIndex 1
+        Removes the worktree at index 1.
+
+    .OUTPUTS
+        None. Removes the worktree from git and the file system.
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact='High')]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNull()]
+        [PSCustomObject]$SelectedWorktree,
+
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNull()]
+        [ValidateCount(1, [int]::MaxValue)]
+        [array]$AllWorktrees,
+
+        [Parameter(Mandatory=$true)]
+        [ValidateRange(0, [int]::MaxValue)]
+        [int]$SelectedIndex
+    )
+
+    Write-Host "`n" -NoNewline
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host "Remove Git Worktree" -ForegroundColor Cyan
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+
+    $worktreePath = ConvertTo-MappedPath -InputPath $SelectedWorktree.Path
+    $branch = if ($SelectedWorktree.Branch) { $SelectedWorktree.Branch } else { "(no branch)" }
+
+    # Prevent deletion of the main worktree (first in list)
+    if ($SelectedIndex -eq 0) {
+        Write-Error "Cannot remove the main worktree. You can only remove secondary worktrees."
+        return
+    }
+
+    Write-Host "Worktree: " -NoNewline -ForegroundColor Gray
+    Write-Host "$worktreePath" -ForegroundColor White
+    Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+    Write-Host "$branch" -ForegroundColor Green
+    Write-Host ""
+
+    # Check if the worktree directory exists
+    if (-not (Test-Path $worktreePath)) {
+        Write-Warning "Worktree path does not exist: $worktreePath"
+        Write-Host "Attempting to prune from git anyway..." -ForegroundColor Yellow
+
+        try {
+            git worktree prune 2>&1 | Out-Null
+            Write-Host "Worktree pruned successfully." -ForegroundColor Green
+        }
+        catch {
+            Write-Error "Failed to prune worktree: $_"
+        }
+        return
+    }
+
+    # Check if worktree is dirty
+    try {
+        Push-Location $worktreePath
+        $status = git status --porcelain 2>&1
+        $gitExitCode = $LASTEXITCODE
+
+        if ($gitExitCode -ne 0) {
+            Write-Error "Failed to check worktree status: $status"
+            return
+        }
+
+        if ($status) {
+            Write-Error "Worktree has uncommitted changes. Please commit or discard changes before removing."
+            Write-Host "`nUncommitted changes:" -ForegroundColor Yellow
+            Write-Host ($status | Out-String) -ForegroundColor DarkGray
+            return
+        }
+    }
+    catch {
+        Write-Error "Failed to check worktree status: $_"
+        return
+    }
+    finally {
+        if ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
+            Pop-Location
+        }
+    }
+
+    # Confirm deletion
+    Write-Host "Are you sure you want to remove this worktree? " -NoNewline -ForegroundColor Yellow
+    Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
+    $confirmation = Read-Host
+
+    if ($confirmation -ne 'y' -and $confirmation -ne 'Y') {
+        Write-Host "Cancelled" -ForegroundColor Yellow
+        return
+    }
+
+    # Remove the worktree
+    try {
+        Write-Host "`nRemoving worktree from git..." -ForegroundColor Cyan
+        $output = git worktree remove $SelectedWorktree.Path 2>&1
+        $gitExitCode = $LASTEXITCODE
+
+        if ($gitExitCode -ne 0) {
+            Write-Error "Failed to remove worktree: $output"
+            return
+        }
+
+        Write-Host "Worktree removed from git" -ForegroundColor Green
+
+        # Forcibly remove the directory and all its contents
+        if (Test-Path $worktreePath) {
+            Write-Host "Forcibly removing worktree directory and all contents..." -ForegroundColor Cyan
+
+            # First attempt: Standard removal with force
+            try {
+                Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
+                Write-Host "Worktree directory deleted successfully!" -ForegroundColor Green
+            }
+            catch {
+                Write-Verbose "First removal attempt failed: $_"
+                Write-Host "Retrying with additional permissions..." -ForegroundColor Yellow
+
+                # Second attempt: Remove read-only attributes and retry
+                try {
+                    # Remove read-only attributes from all items
+                    Get-ChildItem -Path $worktreePath -Recurse -Force | ForEach-Object {
+                        if ($_.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
+                            $_.Attributes = $_.Attributes -bxor [System.IO.FileAttributes]::ReadOnly
+                        }
+                    }
+
+                    # Retry removal
+                    Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
+                    Write-Host "Worktree directory deleted successfully!" -ForegroundColor Green
+                }
+                catch {
+                    Write-Error "Failed to remove worktree directory: $_"
+                    Write-Host "You may need to manually delete: $worktreePath" -ForegroundColor Yellow
+                    return
+                }
+            }
+        } else {
+            Write-Host "Worktree directory already removed" -ForegroundColor Green
+        }
+    }
+    catch {
+        Write-Error "Failed to remove worktree: $_"
+
+        # Attempt cleanup even if git remove failed
+        if (Test-Path $worktreePath) {
+            Write-Host "`nAttempting to remove directory anyway..." -ForegroundColor Yellow
+            try {
+                Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
+                Write-Host "Directory removed successfully" -ForegroundColor Green
+            }
+            catch {
+                Write-Warning "Could not remove directory: $_"
+                Write-Host "You may need to manually delete: $worktreePath" -ForegroundColor Yellow
+            }
+        }
+        return
+    }
+}
+
+# Main function to select and switch to a git worktree
+function Select-GitWorktree {
+    <#
+    .SYNOPSIS
+        Interactively select and switch to a Git worktree.
+
+    .DESCRIPTION
+        Displays an interactive menu of available Git worktrees in the current repository,
+        allowing you to navigate between them, create new worktrees (+), or remove existing
+        ones (-). If not in a git repository or -All is specified, shows all repositories.
+
+    .PARAMETER All
+        Display all Git repositories in the base path instead of just worktrees for the
+        current repository.
+
+    .EXAMPLE
+        Select-GitWorktree
+        Displays worktrees for the current repository with interactive menu.
+
+    .EXAMPLE
+        Select-GitWorktree -All
+        Displays all Git repositories and allows selection.
+
+    .NOTES
+        Keyboard shortcuts:
+        - Arrow keys: Navigate
+        - Enter: Select
+        - Esc/C: Cancel
+        - +: Create new worktree
+        - -: Remove selected worktree
+
+    .OUTPUTS
+        None. Changes the current directory to the selected worktree or repository.
+    #>
+    [CmdletBinding(DefaultParameterSetName='Worktree')]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$false, ParameterSetName='Repository')]
+        [switch]$All
+    )
+
+    # If -All is specified, show all repositories
+    if ($All) {
+        Select-GitRepository
+        return
+    }
+
+    # Check if git is available
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Error "Git is not installed or not in PATH"
+        return
+    }
+
+    # Get worktree list
+    try {
+        $worktreeOutput = git worktree list --porcelain 2>&1
+        $gitExitCode = $LASTEXITCODE
+        if ($gitExitCode -ne 0) {
+            Write-Host "Not in a git repository. Showing available repositories..." -ForegroundColor Yellow
+            Select-GitRepository
+            return
+        }
+    }
+    catch {
+        Write-Error "Failed to execute git worktree list: $_"
+        return
+    }
+
+    # Parse worktree output
+    $worktrees = @()
+    $currentWorktree = @{}
+
+    foreach ($line in $worktreeOutput) {
+        if ($line -match '^worktree (.+)$') {
+            if ($currentWorktree.Count -gt 0) {
+                $worktrees += [PSCustomObject]$currentWorktree
+                $currentWorktree = @{}
+            }
+            $currentWorktree['Path'] = $matches[1]
+        }
+        elseif ($line -match '^HEAD (.+)$') {
+            $currentWorktree['Commit'] = $matches[1].Substring(0, [Math]::Min(7, $matches[1].Length))
+        }
+        elseif ($line -match '^branch (.+)$') {
+            # Extract just the branch name from refs/heads/branch-name
+            $branchFullPath = $matches[1]
+            $currentWorktree['Branch'] = $branchFullPath -replace '^refs/heads/', ''
+        }
+        elseif ($line -match '^detached$') {
+            $currentWorktree['Branch'] = '(detached HEAD)'
+        }
+    }
+
+    # Add the last worktree
+    if ($currentWorktree.Count -gt 0) {
+        $worktrees += [PSCustomObject]$currentWorktree
+    }
+
+    # Check if any worktrees were found
+    if ($worktrees.Count -eq 0) {
+        Write-Error "No worktrees found"
+        return
+    }
+
+    # Display header with worktree information
+    Write-Host "`nAvailable Git Worktrees:" -ForegroundColor Cyan
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+
+    # Build menu items
+    $menuItems = @()
+    for ($i = 0; $i -lt $worktrees.Count; $i++) {
+        $wt = $worktrees[$i]
+        $displayPath = ConvertTo-MappedPath -InputPath $wt.Path
+        $branch = if ($wt.Branch) { $wt.Branch } else { "(no branch)" }
+        $commit = if ($wt.Commit) { " [$($wt.Commit)]" } else { "" }
+
+        # Display formatted information
+        Write-Host "[$i] " -NoNewline -ForegroundColor Yellow
+        Write-Host "$displayPath" -ForegroundColor White
+        Write-Host "    Branch: " -NoNewline -ForegroundColor Gray
+        Write-Host "$branch" -NoNewline -ForegroundColor Green
+        if ($commit) {
+            Write-Host "$commit" -ForegroundColor DarkGray
+        } else {
+            Write-Host ""
+        }
+
+        # Create menu item for interactive selection
+        $menuItems += [PSCustomObject]@{
+            Display = "$displayPath - Branch: $branch$commit"
+            Index = $i
+            Worktree = $wt
+        }
+    }
+
+    Write-Host ("=" * 80) -ForegroundColor Cyan
+    Write-Host ""
+
+    # Use interactive menu for selection
+    $selection = Show-InteractiveMenu -Items $menuItems -Title "Select a worktree:" -DefaultIndex 0 -EnableWorktreeOps $true
+
+    # Handle Cancel
+    if ($selection -eq $script:MENU_CANCELLED) {
+        Write-Host "Cancelled" -ForegroundColor Yellow
+        return
+    }
+
+    # Handle Create New Worktree
+    if ($selection -eq $script:MENU_CREATE_NEW) {
+        # Use the first worktree (main repository) or current selection
+        # The first worktree is typically the main repository root
+        $mainWorktree = $worktrees[0]
+        $repositoryRoot = ConvertTo-MappedPath -InputPath $mainWorktree.Path
+
+        # Call the new worktree creation function
+        New-GitWorktree -BaseWorktree $mainWorktree -RepositoryRoot $repositoryRoot
+        return
+    }
+
+    # Handle Remove Worktree (encoded as MENU_REMOVE_OFFSET - index)
+    if ($selection -le $script:MENU_REMOVE_OFFSET) {
+        $removeIndex = $script:MENU_REMOVE_OFFSET - $selection
+        $selectedWorktree = $worktrees[$removeIndex]
+
+        # Call the remove worktree function
+        Remove-GitWorktree -SelectedWorktree $selectedWorktree -AllWorktrees $worktrees -SelectedIndex $removeIndex
+        return
+    }
+
+    # Switch to selected worktree
+    $selectedWorktree = $worktrees[$selection]
+    $targetPath = ConvertTo-MappedPath -InputPath $selectedWorktree.Path
+
+    # Check if path exists
+    if (Test-Path $targetPath) {
+        Set-Location $targetPath
+        Write-Host "`nSwitched to: " -NoNewline -ForegroundColor Green
+        Write-Host "$targetPath" -ForegroundColor White
+
+        # Approve dotenv directory for this worktree
+        try {
+            if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
+                Approve-DotenvDir -Path $targetPath -ErrorAction SilentlyContinue | Out-Null
+                Write-Verbose "Approved dotenv directory: $targetPath"
+            }
+        }
+        catch {
+            Write-Debug "Could not approve dotenv directory '$targetPath': $_"
+        }
+
+        if ($selectedWorktree.Branch) {
+            Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+            Write-Host "$($selectedWorktree.Branch)" -ForegroundColor Green
+        }
+    }
+    else {
+        Write-Error "Path does not exist: $targetPath"
+    }
+}
+
+# Execute the function only when script is run directly (not dot-sourced)
+# When dot-sourced (from profile), $MyInvocation.InvocationName will be '.'
+if ($MyInvocation.InvocationName -ne '.') {
+    Select-GitWorktree
+}
