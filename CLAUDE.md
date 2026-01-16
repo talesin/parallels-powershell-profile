@@ -12,6 +12,13 @@ This is a PowerShell configuration directory containing user profiles, custom mo
 - **Scripts/**: Custom PowerShell scripts and utilities
 - **Help/**: PowerShell help documentation for various modules
 
+## References
+
+For relevant documentation and agent guides:
+
+- if running under Windows see `Z:\Documents\Code\_references`
+- if running under MacOS see `~/Documents/Code/_references`
+
 ## Environment Setup
 
 ### PowerShell Profile Configuration

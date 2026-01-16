@@ -15,18 +15,25 @@ $env:PSModulePath = "$env:PSModulePath;$dotenvRoot"
 $env:GIT_BASH = "C:\Program Files\Git\bin\bash.exe"
 $env:CLAUDE_CODE_GIT_BASH_PATH = $env:GIT_BASH
 
-$env:Path +=
-";C:\Users\jeremy\.local\bin" +
-";C:\Users\user\AppData\Local\Programs\oh-my-posh\bin" +
-";Z:\Documents\Juniper\Issues\_scripts"
+$env:Path += @(
+  "C:\Mac\Home\Documents\PowerShell\Scripts",
+  "C:\Users\jeremy\.local\bin",
+  "C:\Users\user\AppData\Local\Programs\oh-my-posh\bin",
+  "Z:\Documents\Juniper\Issues\_scripts"
+) -join ";"
 
 $env:EDITOR = "code --wait"
 
-oh-my-posh init pwsh | Invoke-Expression
-
 # --- ps-dotenv Configuration ---
-Import-Module Dotenv             # if installed as a module; otherwise use the full path
-Enable-Dotenv                    # ps-dotenv is disabled by default
+try {
+  Import-Module Dotenv -ErrorAction Stop
+  Enable-Dotenv                    # ps-dotenv is disabled by default
+
+  # Configure dotenv to be less noisy and more permissive for development
+  Add-DotenvPattern -Pattern "*.env"  # Pre-approve all .env files
+} catch {
+  Write-Warning "Failed to load ps-dotenv module: $_"
+}
 
 # Only import PSReadLine if not already loaded (VSCode pre-loads it)
 if (-not (Get-Module -Name PSReadLine)) {
@@ -37,19 +44,18 @@ Set-PSReadLineOption -EditMode Vi
 Set-PSReadLineOption -PredictionSource HistoryAndPlugin -PredictionViewStyle ListView
 #Set-PSReadLineKeyHandler -Key 'j','j' -Function ViCommandMode
 
-
-# Configure dotenv to be less noisy and more permissive for development
-$Dotenv.Quiet = $true           # Suppress info messages
-Add-DotenvPattern -Pattern "*.env"  # Pre-approve all .env files
-
 # --- Oh My Posh Configuration ---
 oh-my-posh init pwsh --config "$HOME\.omp.json" | Invoke-Expression
 
-# Hook: runs before each Oh My Posh prompt render
-function global:Set-PoshContext {
-  if (Get-Command 'Dotenv\Update-Dotenv' -ErrorAction SilentlyContinue) {
-    Dotenv\Update-Dotenv
+# Hook: runs when directory changes to update dotenv
+$ExecutionContext.InvokeCommand.LocationChangedAction = {
+  if (Get-Command 'Update-Dotenv' -ErrorAction SilentlyContinue) {
+    Update-Dotenv
   }
+}
+
+if (Test-Path "Z:\Documents\Code\_references") {
+  $env:REFERENCE_ROOT = "Z:\Documents\Code\_references"
 }
 
 # --- Juniper Project Configuration ---
@@ -64,14 +70,14 @@ if (Test-Path "Z:\Documents\Juniper") {
   $env:JUNIPER_ISSUES = "Z:\Documents\Juniper\Issues"
   $env:JUNIPER_RULES = "Z:\Documents\Juniper\Code\juniper-rules"
 
-  # Approve dotenv directories
-  Approve-DotenvDir $env:JUNIPER_TRAUMA
-  Approve-DotenvDir $env:JUNIPER_NTDS
-  Approve-DotenvDir $env:JUNIPER_REPORTING
-  Approve-DotenvDir $env:JUNIPER_DATA
-  Approve-DotenvDir $env:JUNIPER_MCP
-  Approve-DotenvDir $env:JUNIPER_ISSUES
-  Approve-DotenvDir $env:JUNIPER_RULES
+  # Approve dotenv directories (only if they exist)
+  if (Test-Path $env:JUNIPER_TRAUMA) { Approve-DotenvDir $env:JUNIPER_TRAUMA }
+  if (Test-Path $env:JUNIPER_NTDS) { Approve-DotenvDir $env:JUNIPER_NTDS }
+  if (Test-Path $env:JUNIPER_REPORTING) { Approve-DotenvDir $env:JUNIPER_REPORTING }
+  if (Test-Path $env:JUNIPER_DATA) { Approve-DotenvDir $env:JUNIPER_DATA }
+  if (Test-Path $env:JUNIPER_MCP) { Approve-DotenvDir $env:JUNIPER_MCP }
+  if (Test-Path $env:JUNIPER_ISSUES) { Approve-DotenvDir $env:JUNIPER_ISSUES }
+  if (Test-Path $env:JUNIPER_RULES) { Approve-DotenvDir $env:JUNIPER_RULES }
 
   # Navigation functions
   function Set-JuniperLocation {
@@ -100,3 +106,7 @@ if (Test-Path $gitLocationPath) {
   Set-Alias -Name 'cdgit' -Value 'Set-GitLocation' -Scope Global -Force
 }
 
+# disable claude code telemetry
+$env:DISABLE_TELEMETRY = "1"
+$env:DISABLE_ERROR_REPORTING = "1"
+$env:DISABLE_BUG_COMMAND = "1"

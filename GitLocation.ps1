@@ -62,9 +62,18 @@ function ConvertTo-MappedPath {
         $_.DisplayRoot -and $_.DisplayRoot.TrimEnd('\').TrimEnd([char]0) -ieq $shareRoot.TrimEnd('\')
     }
 
-    # Prefer the current working directory's drive letter if it maps to the same share
-    $currentDrive = (Get-Location).Drive.Name
-    $mapped = $allMappedDrives | Where-Object { $_.Name -eq $currentDrive } | Select-Object -First 1
+    # Prefer the drive from $env:JUNIPER_ROOT if it maps to the same share
+    $mapped = $null
+    if ($env:JUNIPER_ROOT -and $env:JUNIPER_ROOT -match '^([A-Z]):') {
+        $preferredDrive = $matches[1]
+        $mapped = $allMappedDrives | Where-Object { $_.Name -eq $preferredDrive } | Select-Object -First 1
+    }
+
+    # If no match from JUNIPER_ROOT, prefer the current working directory's drive letter
+    if (-not $mapped) {
+        $currentDrive = (Get-Location).Drive.Name
+        $mapped = $allMappedDrives | Where-Object { $_.Name -eq $currentDrive } | Select-Object -First 1
+    }
 
     # If current drive doesn't match, use the first one alphabetically
     if (-not $mapped) {
@@ -548,6 +557,27 @@ function Select-GitRepository {
         # Try to get current branch for this repo
         $branch = ""
         try {
+            # Approve dotenv directories before Push-Location to prevent warnings
+            try {
+                if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
+                    # Approve the repository directory
+                    Approve-DotenvDir -Path $repo.FullName -ErrorAction SilentlyContinue | Out-Null
+
+                    # Also approve any worktrees of this repository
+                    $wtOutput = git -C $repo.FullName worktree list --porcelain 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $wtOutput) {
+                        foreach ($wtLine in $wtOutput) {
+                            if ($wtLine -match '^worktree (.+)$') {
+                                Approve-DotenvDir -Path $matches[1] -ErrorAction SilentlyContinue | Out-Null
+                            }
+                        }
+                    }
+                }
+            }
+            catch {
+                Write-Debug "Could not approve dotenv directories for '$($repo.FullName)': $_"
+            }
+
             Push-Location $repo.FullName
             $branchOutput = git branch --show-current 2>$null
             $gitExitCode = $LASTEXITCODE
@@ -1104,21 +1134,12 @@ function Remove-GitWorktree {
     }
 
     # Remove the worktree
+    # Strategy: Delete the directory first (using drive letter path), then prune Git metadata
+    # This avoids Git's UNC path permission issues when it tries to delete the directory
     try {
-        Write-Host "`nRemoving worktree from git..." -ForegroundColor Cyan
-        $output = git worktree remove $SelectedWorktree.Path 2>&1
-        $gitExitCode = $LASTEXITCODE
-
-        if ($gitExitCode -ne 0) {
-            Write-Error "Failed to remove worktree: $output"
-            return
-        }
-
-        Write-Host "Worktree removed from git" -ForegroundColor Green
-
-        # Forcibly remove the directory and all its contents
+        # First, forcibly remove the directory and all its contents
         if (Test-Path $worktreePath) {
-            Write-Host "Forcibly removing worktree directory and all contents..." -ForegroundColor Cyan
+            Write-Host "`nRemoving worktree directory..." -ForegroundColor Cyan
 
             # First attempt: Standard removal with force
             try {
@@ -1148,25 +1169,22 @@ function Remove-GitWorktree {
                     return
                 }
             }
+        }
+
+        # Now prune the worktree from Git's metadata
+        Write-Host "Cleaning up Git metadata..." -ForegroundColor Cyan
+        $output = git worktree prune 2>&1
+        $gitExitCode = $LASTEXITCODE
+
+        if ($gitExitCode -ne 0) {
+            Write-Warning "Git worktree prune reported an issue: $output"
+            Write-Host "However, the directory has been removed." -ForegroundColor Yellow
         } else {
-            Write-Host "Worktree directory already removed" -ForegroundColor Green
+            Write-Host "Worktree removed successfully!" -ForegroundColor Green
         }
     }
     catch {
         Write-Error "Failed to remove worktree: $_"
-
-        # Attempt cleanup even if git remove failed
-        if (Test-Path $worktreePath) {
-            Write-Host "`nAttempting to remove directory anyway..." -ForegroundColor Yellow
-            try {
-                Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
-                Write-Host "Directory removed successfully" -ForegroundColor Green
-            }
-            catch {
-                Write-Warning "Could not remove directory: $_"
-                Write-Host "You may need to manually delete: $worktreePath" -ForegroundColor Yellow
-            }
-        }
         return
     }
 }
