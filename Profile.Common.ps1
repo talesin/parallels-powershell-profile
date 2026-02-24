@@ -14,13 +14,14 @@ $env:PSModulePath = "$env:PSModulePath;$dotenvRoot"
 
 $env:GIT_BASH = "C:\Program Files\Git\bin\bash.exe"
 $env:CLAUDE_CODE_GIT_BASH_PATH = $env:GIT_BASH
+$env:CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1"
 
-$env:Path += @(
+$env:Path = (($env:Path -split ";") + @(
   "C:\Mac\Home\Documents\PowerShell\Scripts",
   "C:\Users\jeremy\.local\bin",
   "C:\Users\user\AppData\Local\Programs\oh-my-posh\bin",
   "Z:\Documents\Juniper\Issues\_scripts"
-) -join ";"
+) | Select-Object -Unique) -join ";"
 
 $env:EDITOR = "code --wait"
 
