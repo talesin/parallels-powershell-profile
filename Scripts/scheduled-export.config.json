@@ -1,0 +1,14 @@
+{
+  "mail": {
+    "enabled": true,
+    "from": [],
+    "consolidated": false
+  },
+  "meetingNotes": {
+    "enabled": true
+  },
+  "convertAttachments": false,
+  "includeAttachments": true,
+  "tokenMinutesRemaining": 10,
+  "logRetentionDays": 30
+}
