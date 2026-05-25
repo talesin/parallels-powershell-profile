@@ -16,8 +16,8 @@ $script:TabColorMap = [ordered]@{
     "$env:JUNIPER_DATA*"           = @{ Foreground = 0;  Background = 2  }  # black on green
     "$env:JUNIPER_RULES*"          = @{ Foreground = 15; Background = 12 }  # white on bright blue
     "$env:JUNIPER_ISSUES*"         = @{ Foreground = 0;  Background = 3  }  # black on yellow
-    "$env:PROFILE_HOME*"           = @{ Foreground = 15; Background = 8  }  # white on bright black
-    "$env:USERPROFILE\Downloads*"  = @{ Foreground = 0;  Background = 11 }  # black on bright yellow
+    "$env:JUNIPER_PI*"             = @{ Foreground = 15; Background = 13 }  # white on bright magenta
+    "$env:PROFILE_HOME*"           = @{ Foreground = 15; Background = 11  }  # white on bright black
     "C:\Windows\System32*"         = @{ Foreground = 15; Background = 1  }  # white on red (warning)
 }
 
