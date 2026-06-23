@@ -12,7 +12,7 @@ if (-not (Test-Path "Z:\")) {
 # --- Core environment variables ---
 $env:PROFILE_HOME = $PSScriptRoot
 $env:NOTES_PATH = "$HOME\Documents\Notes"
-$env:GIT_BASH = "C:\Program Files\Git\bin\bash.exe"
+$env:GIT_BASH = "$env:ProgramFiles\Git\bin\bash.exe"
 $env:CLAUDE_CODE_GIT_BASH_PATH = $env:GIT_BASH
 $env:CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = "1"
 $env:EDITOR = "code --wait"
@@ -30,9 +30,9 @@ if (Test-Path "$env:PROFILE_HOME\.secrets.ps1") {
 
 # --- PATH ---
 $env:Path = (($env:Path -split ";") + @(
-    "C:\Mac\Home\Documents\PowerShell\Scripts",
-    "C:\Users\jeremy\.local\bin",
-    "C:\Users\user\AppData\Local\Programs\oh-my-posh\bin",
+    "$env:PROFILE_HOME\Scripts",
+    "$HOME\.local\bin",
+    "$env:LOCALAPPDATA\Programs\oh-my-posh\bin",
     "Z:\Documents\Juniper\Issues\_scripts"
   ) | Select-Object -Unique) -join ";"
 
@@ -48,21 +48,26 @@ Set-PSReadLineOption -EditMode Vi
 Set-PSReadLineOption -PredictionSource HistoryAndPlugin -PredictionViewStyle ListView
 
 # --- Oh My Posh — cached init script (avoids spawning oh-my-posh.exe every shell) ---
-$ompCachePath = Join-Path $env:TEMP 'pwsh-omp-init-path.txt'
-if (Get-Command oh-my-posh -ErrorAction SilentlyContinue) {
-  $cachedInitPath = if (Test-Path $ompCachePath) { (Get-Content $ompCachePath -Raw).Trim() } else { $null }
-  if ($cachedInitPath -and (Test-Path $cachedInitPath)) {
-    . $cachedInitPath
+$ompCmd = Get-Command oh-my-posh -ErrorAction SilentlyContinue
+if ($ompCmd) {
+  $ompConfig    = "$HOME\.omp.json"
+  $ompCachePath = Join-Path $env:TEMP 'pwsh-omp-init.ps1'
+
+  # Cache is valid only if newer than both the binary and the config,
+  # so an oh-my-posh upgrade or theme edit forces a regenerate.
+  $cacheValid = $false
+  if (Test-Path $ompCachePath) {
+    $cacheTime  = (Get-Item $ompCachePath).LastWriteTimeUtc
+    $binaryTime = (Get-Item $ompCmd.Source).LastWriteTimeUtc
+    $configTime = if (Test-Path $ompConfig) { (Get-Item $ompConfig).LastWriteTimeUtc } else { [datetime]::MinValue }
+    $cacheValid = ($cacheTime -ge $binaryTime) -and ($cacheTime -ge $configTime)
   }
-  else {
-    $initScript = oh-my-posh init pwsh --config "$HOME\.omp.json" --print
-    if ($initScript) {
-      $ompScriptPath = Join-Path $env:TEMP 'pwsh-omp-init.ps1'
-      $initScript | Set-Content -Path $ompScriptPath -Encoding utf8
-      $ompScriptPath | Set-Content -Path $ompCachePath -Encoding utf8
-      . $ompScriptPath
-    }
+
+  if (-not $cacheValid) {
+    $initScript = oh-my-posh init pwsh --config $ompConfig --print
+    if ($initScript) { $initScript | Set-Content -Path $ompCachePath -Encoding utf8 }
   }
+  if (Test-Path $ompCachePath) { . $ompCachePath }
 }
 
 # --- References ---

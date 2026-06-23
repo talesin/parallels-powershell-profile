@@ -802,6 +802,103 @@ function Initialize-GitWorktree {
     }
 }
 
+# Helper: fetch and fast-forward the source branch before creating a worktree
+function Update-SourceBranchFromOrigin {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$RepositoryRoot,
+
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$BranchName
+    )
+
+    Write-Host "Fetching origin..." -ForegroundColor Cyan
+    git -C "$RepositoryRoot" fetch origin 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "git fetch origin failed — cannot verify source branch is current."
+        return $false
+    }
+
+    # Check whether origin/<branch> exists
+    git -C "$RepositoryRoot" rev-parse --verify --quiet "refs/remotes/origin/$BranchName" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Branch '$BranchName' has no origin counterpart — proceeding without sync." -ForegroundColor DarkGray
+        return $true
+    }
+
+    # origin/<branch> exists: determine relationship.
+    # exit 0 means origin IS an ancestor of local → local is equal-to or strictly ahead of origin.
+    git -C "$RepositoryRoot" merge-base --is-ancestor "refs/remotes/origin/$BranchName" $BranchName 2>&1 | Out-Null
+    $originIsAncestorOfLocal = $LASTEXITCODE -eq 0
+
+    if ($originIsAncestorOfLocal) {
+        Write-Host "Source branch '$BranchName' is up-to-date with origin." -ForegroundColor Green
+        return $true
+    }
+
+    # exit 0 means local IS an ancestor of origin → local is strictly behind.
+    git -C "$RepositoryRoot" merge-base --is-ancestor $BranchName "refs/remotes/origin/$BranchName" 2>&1 | Out-Null
+    $localIsAncestorOfOrigin = $LASTEXITCODE -eq 0
+
+    if ($localIsAncestorOfOrigin) {
+        Write-Host "Fast-forwarding '$BranchName' to origin/$BranchName..." -ForegroundColor Cyan
+        git -C "$RepositoryRoot" merge --ff-only "origin/$BranchName" 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "Source branch '$BranchName' fast-forwarded to origin." -ForegroundColor Green
+            return $true
+        }
+        Write-Warning ("git merge --ff-only failed for '$BranchName'. " +
+                       "The branch may already be checked out in another worktree, or the working tree may be dirty.")
+        return $false
+    }
+
+    # Neither is ancestor of the other: diverged
+    Write-Warning "Branch '$BranchName' has diverged from origin/$BranchName. Resolve divergence before creating a worktree."
+    return $false
+}
+
+# Helper: revert npm-induced package-lock.json changes so the new worktree starts clean
+function Reset-WorktreeLockFile {
+    [CmdletBinding()]
+    [OutputType([void])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$WorktreePath
+    )
+
+    # Single-quoted glob so git (not PowerShell) expands it; catches root and sub-folder lock files.
+    # Stderr is intentionally not merged so warning lines don't appear as file paths.
+    $statusOutput = git -C "$WorktreePath" status --porcelain -- '*package-lock.json'
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "git status failed in new worktree — skipping lock-file revert."
+        return
+    }
+    if (-not $statusOutput) {
+        return
+    }
+
+    $reverted = $false
+    foreach ($line in $statusOutput) {
+        if ($line.Length -lt 3) { continue }
+        $filePath = $line.Substring(3).Trim()
+        git -C "$WorktreePath" checkout -- "$filePath" 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $reverted = $true
+        } else {
+            Write-Warning "Could not revert '$filePath' in new worktree — continuing anyway."
+        }
+    }
+
+    if ($reverted) {
+        Write-Host "Reverted package-lock.json to match source branch." -ForegroundColor Green
+    }
+}
+
 # Function to create a new git worktree
 function New-GitWorktree {
     <#
@@ -853,6 +950,15 @@ function New-GitWorktree {
 
     Write-Host "Base branch: " -NoNewline -ForegroundColor Gray
     Write-Host "$baseBranch" -ForegroundColor Green
+    Write-Host ""
+
+    # Ensure the source branch is current with origin before creating the worktree.
+    # Also causes the subsequent git branch -a check to see fresh remote refs.
+    $syncOk = Update-SourceBranchFromOrigin -RepositoryRoot $RepositoryRoot -BranchName $baseBranch
+    if (-not $syncOk) {
+        Write-Error "Aborting worktree creation: source branch '$baseBranch' could not be synced with origin."
+        return
+    }
     Write-Host ""
 
     # Prompt for new branch name
@@ -1002,6 +1108,9 @@ function New-GitWorktree {
 
         # Initialize the worktree with dependencies
         Initialize-GitWorktree -WorktreePath $displayPath
+
+        # Revert any package-lock.json churn introduced by npm install
+        Reset-WorktreeLockFile -WorktreePath $displayPath
 
         # Switch to the new worktree
         Set-Location $displayPath
