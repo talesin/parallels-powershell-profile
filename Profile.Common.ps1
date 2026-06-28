@@ -36,6 +36,28 @@ $env:Path = (($env:Path -split ";") + @(
     "Z:\Documents\Juniper\Issues\_scripts"
   ) | Select-Object -Unique) -join ";"
 
+# --- PATHEXT: let PowerShell run .ps1 scripts on PATH by base name ---
+if (($env:PATHEXT -split ";") -notcontains ".PS1") {
+    $env:PATHEXT += ";.PS1"
+}
+
+# Workaround for pwsh 7.6.3 regression: scripts on PATH are no longer
+# discoverable when invoked WITH the .ps1 extension (only by bare name).
+# Tab-completion appends .ps1, so redirect the not-found case to the base-name
+# ExternalScript lookup. Remove once fixed upstream.
+$ExecutionContext.InvokeCommand.CommandNotFoundAction = {
+    param($CommandName, $eventArgs)
+    if ($CommandName -like '*.ps1' -and $CommandName -notmatch '[\\/]') {
+        $base = $CommandName -replace '\.ps1$', ''
+        $cmd  = Get-Command $base -CommandType ExternalScript -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+        if ($cmd) {
+            $eventArgs.Command    = $cmd
+            $eventArgs.StopSearch = $true
+        }
+    }
+}
+
 # --- ps-dotenv module path (needed for deferred Read-Dotenv) ---
 # Strip Scoop's junction-based modules dir — SSH sessions can't traverse junctions
 $env:PSModulePath = ($env:PSModulePath -split ";" | Where-Object { $_ -ne "$env:USERPROFILE\scoop\modules" }) -join ";"
