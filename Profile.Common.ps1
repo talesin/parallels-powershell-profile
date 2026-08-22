@@ -110,6 +110,7 @@ if (Test-Path "Z:\Documents\Juniper") {
   $env:JUNIPER_MCP = "$env:REPOSITORIES\mcp-mssql"
   $env:JUNIPER_RULES = "$env:REPOSITORIES\juniper-rules"
   $env:JUNIPER_PI = "$env:REPOSITORIES\pi-app"
+  $env:JUNIPER_DB = "$env:REPOSITORIES\juniper-db"
 
   function Set-JuniperLocation { Set-Location $env:JUNIPER_ROOT }
   function Set-JuniperIssuesLocation { Set-Location $env:JUNIPER_ISSUES }
