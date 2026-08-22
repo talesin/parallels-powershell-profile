@@ -33,7 +33,7 @@ $env:Path = (($env:Path -split ";") + @(
     "$env:PROFILE_HOME\Scripts",
     "$HOME\.local\bin",
     "$env:LOCALAPPDATA\Programs\oh-my-posh\bin",
-    "Z:\Documents\Juniper\Issues\_scripts"
+    "$HOME\Documents\Juniper\Issues\_scripts"
   ) | Select-Object -Unique) -join ";"
 
 # --- PATHEXT: let PowerShell run .ps1 scripts on PATH by base name ---
@@ -93,14 +93,14 @@ if ($ompCmd) {
 }
 
 # --- References ---
-if (Test-Path "Z:\Documents\Code\_references") {
-  $env:REFERENCE_ROOT = "Z:\Documents\Code\_references"
+if (Test-Path "Z:\_references") {
+  $env:REFERENCE_ROOT = "Z:\_references"
   $env:REFERENCES = $env:REFERENCE_ROOT
 }
 
 # --- Juniper Project Configuration ---
-if (Test-Path "Z:\Documents\Juniper") {
-  $env:JUNIPER_ROOT = "Z:\Documents\Juniper"
+if (Test-Path "$HOME\Documents\Juniper") {
+  $env:JUNIPER_ROOT = "$HOME\Documents\Juniper"
   $env:JUNIPER_ISSUES = "$env:JUNIPER_ROOT\Issues"
   $env:REPOSITORIES = "$env:JUNIPER_ROOT\Code"
   $env:JUNIPER_TRAUMA = "$env:REPOSITORIES\juniper-trauma"

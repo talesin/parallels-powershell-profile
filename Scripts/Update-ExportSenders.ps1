@@ -103,7 +103,7 @@ $senderMap = @{}
 #region Harvest mail senders from exported files
 
 # Exported mail files contain a metadata table with a row like:
-#   | From       | Kelly Izard (Kelly.Izard@craneww.com)     |
+#   | From       | Jane Citizen (jane.citizen@example.com)     |
 $fromPattern = '\|\s*From\s*\|\s*(.*?)\s*\(([^)@\s]+@[^)\s]+)\)\s*\|'
 
 if (Test-Path $MailPath) {
@@ -138,7 +138,7 @@ if (Test-Path $MailPath) {
 #region Harvest 1:1 chat partners from exported files
 
 # Exported 1:1 chat files (_messages.md) contain a metadata line like:
-#   > email: <Carlos.Cortez@craneww.com>
+#   > email: <Carlos.Cortez@example.com>
 $emailPattern = '^>\s*email:\s*<([^>]+)>'
 
 if (Test-Path $PeoplePath) {

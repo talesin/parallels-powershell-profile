@@ -1519,7 +1519,7 @@ function ConvertTo-MgSharingToken {
     Encode a SharePoint URL as a base64url sharing token for /shares/{token} Graph endpoints.
 
     .EXAMPLE
-    ConvertTo-MgSharingToken -Url 'https://craneww0.sharepoint.com/teams/Eng/Shared Documents/doc.pdf'
+    ConvertTo-MgSharingToken -Url 'https://company.sharepoint.com/teams/Eng/Shared Documents/doc.pdf'
     #>
     [CmdletBinding()]
     [OutputType([string])]
@@ -1576,7 +1576,7 @@ function Get-MgDriveItem {
     parentReference.driveId, @microsoft.graph.downloadUrl, and webUrl.
 
     .EXAMPLE
-    Get-MgDriveItem -Url 'https://craneww0.sharepoint.com/teams/Eng/Shared Documents/doc.pdf'
+    Get-MgDriveItem -Url 'https://company.sharepoint.com/teams/Eng/Shared Documents/doc.pdf'
 
     .EXAMPLE
     Get-MgDriveItem -DriveId $driveId -ItemId $itemId
@@ -1654,7 +1654,7 @@ function Get-MgDriveItemChildren {
     Wildcard pattern matched against item names (e.g. '*.pdf').
 
     .EXAMPLE
-    Get-MgDriveItemChildren -Url 'https://craneww0.sharepoint.com/...' -FilesOnly
+    Get-MgDriveItemChildren -Url 'https://company.sharepoint.com/...' -FilesOnly
 
     .EXAMPLE
     Get-MgDriveItemChildren -Url $folderUrl -Recurse -NameFilter '*.pdf' -FilesOnly |
@@ -1752,7 +1752,7 @@ function Save-MgDriveItem {
     Mirror the source folder structure using each item's RelativePath property.
 
     .EXAMPLE
-    Save-MgDriveItem -Url 'https://craneww0.sharepoint.com/.../doc.pdf' -DestDir C:\temp
+    Save-MgDriveItem -Url 'https://company.sharepoint.com/.../doc.pdf' -DestDir C:\temp
 
     .EXAMPLE
     Get-MgDriveItemChildren -Url $folderUrl -Recurse -FilesOnly |

@@ -14,10 +14,7 @@ This is a PowerShell configuration directory containing user profiles, custom mo
 
 ## References
 
-For relevant documentation and agent guides:
-
-- if running under Windows see `Z:\Documents\Code\_references`
-- if running under MacOS see `~/Documents/Code/_references`
+For relevant documentation and agent guides see `Z:\_references`
 
 ## Environment Setup
 
@@ -35,13 +32,13 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 - Path additions for Oh My Posh and other tools
 
 #### Juniper Project Environment Variables
-- `$env:JUNIPER_ROOT`: Z:\Documents\Juniper
-- `$env:JUNIPER_TRAUMA`: Z:\Documents\Juniper\Code\juniper-trauma
-- `$env:JUNIPER_NTDS`: Z:\Documents\Juniper\Code\juniper-ntds
-- `$env:JUNIPER_REPORTING`: Z:\Documents\Juniper\Code\juniper-reporting-database
-- `$env:JUNIPER_DATA`: Z:\Documents\Juniper\Code\juniper-data-processing
-- `$env:JUNIPER_MCP`: Z:\Documents\Juniper\Code\mcp-mssql
-- `$env:JUNIPER_ISSUES`: Z:\Documents\Juniper\Issues
+- `$env:JUNIPER_ROOT`: $HOME\Documents\Juniper
+- `$env:JUNIPER_TRAUMA`: $HOME\Documents\Juniper\Code\juniper-trauma
+- `$env:JUNIPER_NTDS`: $HOME\Documents\Juniper\Code\juniper-ntds
+- `$env:JUNIPER_REPORTING`: $HOME\Documents\Juniper\Code\juniper-reporting-database
+- `$env:JUNIPER_DATA`: $HOME\Documents\Juniper\Code\juniper-data-processing
+- `$env:JUNIPER_MCP`: $HOME\Documents\Juniper\Code\mcp-mssql
+- `$env:JUNIPER_ISSUES`: $HOME\Documents\Juniper\Issues
 
 ## Development Commands
 

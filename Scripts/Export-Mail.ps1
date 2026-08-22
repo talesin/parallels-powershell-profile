@@ -50,19 +50,19 @@
     saved alongside the originals and linked from the metadata .md file.
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "someone@craneww.com" -Today -Verbose
+    .\Export-Mail.ps1 -From "someone@example.com" -Today -Verbose
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "john.smith@craneww.com", "jane.doe@craneww.com" -LastWeek
+    .\Export-Mail.ps1 -From "john.smith@example.com", "jane.doe@example.com" -LastWeek
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "someone@craneww.com" -StartDate 2026-03-01 -EndDate 2026-03-31
+    .\Export-Mail.ps1 -From "someone@example.com" -StartDate 2026-03-01 -EndDate 2026-03-31
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "someone@craneww.com" -ThisWeek -SkipAttachments
+    .\Export-Mail.ps1 -From "someone@example.com" -ThisWeek -SkipAttachments
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "someone@craneww.com" -Today -ConvertAttachments
+    .\Export-Mail.ps1 -From "someone@example.com" -Today -ConvertAttachments
 
 .EXAMPLE
     .\Export-Mail.ps1 -ThisWeek
@@ -73,7 +73,7 @@
     Fetches all mail for March 2026 and lets you pick a sender interactively.
 
 .EXAMPLE
-    .\Export-Mail.ps1 -From "someone@craneww.com" -ThisWeek -Consolidated
+    .\Export-Mail.ps1 -From "someone@example.com" -ThisWeek -Consolidated
     Export only the latest reply from each email thread.
 #>
 [CmdletBinding(DefaultParameterSetName = 'ThisWeek')]
