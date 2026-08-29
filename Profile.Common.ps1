@@ -1,14 +1,6 @@
 # Profile.Common.ps1
 # Shared PowerShell configuration for both PowerShell and VSCode profiles
 
-# --- Z: drive mapping (must come first; other paths assume it exists) ---
-if (-not (Test-Path "Z:\")) {
-  $drive = New-PSDrive -Name "Z" -PSProvider FileSystem -Root "\\Mac\Home" -Persist
-  if (-not $drive) {
-    Write-Error "Failed to map Z: drive to \\Mac\Home"
-  }
-}
-
 # --- Core environment variables ---
 $env:PROFILE_HOME = $PSScriptRoot
 $env:NOTES_PATH = "$HOME\Documents\Notes"
@@ -23,9 +15,34 @@ $env:DISABLE_ERROR_REPORTING = "1"
 $env:DISABLE_BUG_COMMAND = "1"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 
+
+
 # Dot-source secrets if present (git-ignored)
 if (Test-Path "$env:PROFILE_HOME\.secrets.ps1") {
   . "$env:PROFILE_HOME\.secrets.ps1"
+}
+
+# --- Juniper Project Configuration ---
+if (Test-Path "$HOME\Documents\Juniper") {
+  $env:JUNIPER = "$HOME\Documents\Juniper"
+  $env:JUNIPER_SCRIPTS = "$env:JUNIPER\Scripts"
+  $env:JUNIPER_CODE = "$env:JUNIPER\Code"
+  $env:JUNIPER_ISSUES = "$env:JUNIPER\Issues"
+  $env:REPOSITORIES = "$env:JUNIPER\Code"
+  $env:JUNIPER_TRAUMA = "$env:JUNIPER_CODE\juniper-trauma"
+  $env:JUNIPER_NTDS = "$env:JUNIPER_CODE\juniper-ntds"
+  $env:JUNIPER_REPORTING = "$env:JUNIPER_CODE\juniper-reporting-database"
+  $env:JUNIPER_DATA = "$env:JUNIPER_CODE\juniper-data-processing"
+  $env:JUNIPER_MCP = "$env:JUNIPER_CODE\mcp-mssql"
+  $env:JUNIPER_RULES = "$env:JUNIPER_CODE\juniper-rules"
+  $env:JUNIPER_PI = "$env:JUNIPER_CODE\pi-app"
+  $env:JUNIPER_DB = "$env:JUNIPER_CODE\juniper-db"
+
+  function Set-JuniperLocation { Set-Location $env:JUNIPER }
+  function Set-JuniperIssuesLocation { Set-Location $env:JUNIPER_ISSUES }
+
+  Set-Alias -Name 'cdj' -Value 'Set-JuniperLocation' -Scope Global -Force
+  Set-Alias -Name 'cdji' -Value 'Set-JuniperIssuesLocation' -Scope Global -Force
 }
 
 # --- PATH ---
@@ -33,12 +50,12 @@ $env:Path = (($env:Path -split ";") + @(
     "$env:PROFILE_HOME\Scripts",
     "$HOME\.local\bin",
     "$env:LOCALAPPDATA\Programs\oh-my-posh\bin",
-    "$HOME\Documents\Juniper\Issues\_scripts"
-  ) | Select-Object -Unique) -join ";"
+    "$env:JUNIPER_SCRIPTS"
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique) -join ";"
 
 # --- PATHEXT: let PowerShell run .ps1 scripts on PATH by base name ---
 if (($env:PATHEXT -split ";") -notcontains ".PS1") {
-    $env:PATHEXT += ";.PS1"
+  $env:PATHEXT += ";.PS1"
 }
 
 # Workaround for pwsh 7.6.3 regression: scripts on PATH are no longer
@@ -46,16 +63,16 @@ if (($env:PATHEXT -split ";") -notcontains ".PS1") {
 # Tab-completion appends .ps1, so redirect the not-found case to the base-name
 # ExternalScript lookup. Remove once fixed upstream.
 $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
-    param($CommandName, $eventArgs)
-    if ($CommandName -like '*.ps1' -and $CommandName -notmatch '[\\/]') {
-        $base = $CommandName -replace '\.ps1$', ''
-        $cmd  = Get-Command $base -CommandType ExternalScript -ErrorAction SilentlyContinue |
-                Select-Object -First 1
-        if ($cmd) {
-            $eventArgs.Command    = $cmd
-            $eventArgs.StopSearch = $true
-        }
+  param($CommandName, $eventArgs)
+  if ($CommandName -like '*.ps1' -and $CommandName -notmatch '[\\/]') {
+    $base = $CommandName -replace '\.ps1$', ''
+    $cmd = Get-Command $base -CommandType ExternalScript -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+    if ($cmd) {
+      $eventArgs.Command = $cmd
+      $eventArgs.StopSearch = $true
     }
+  }
 }
 
 # --- ps-dotenv module path (needed for deferred Read-Dotenv) ---
@@ -72,14 +89,14 @@ Set-PSReadLineOption -PredictionSource HistoryAndPlugin -PredictionViewStyle Lis
 # --- Oh My Posh — cached init script (avoids spawning oh-my-posh.exe every shell) ---
 $ompCmd = Get-Command oh-my-posh -ErrorAction SilentlyContinue
 if ($ompCmd) {
-  $ompConfig    = "$HOME\.omp.json"
+  $ompConfig = "$HOME\.omp.json"
   $ompCachePath = Join-Path $env:TEMP 'pwsh-omp-init.ps1'
 
   # Cache is valid only if newer than both the binary and the config,
   # so an oh-my-posh upgrade or theme edit forces a regenerate.
   $cacheValid = $false
   if (Test-Path $ompCachePath) {
-    $cacheTime  = (Get-Item $ompCachePath).LastWriteTimeUtc
+    $cacheTime = (Get-Item $ompCachePath).LastWriteTimeUtc
     $binaryTime = (Get-Item $ompCmd.Source).LastWriteTimeUtc
     $configTime = if (Test-Path $ompConfig) { (Get-Item $ompConfig).LastWriteTimeUtc } else { [datetime]::MinValue }
     $cacheValid = ($cacheTime -ge $binaryTime) -and ($cacheTime -ge $configTime)
@@ -96,27 +113,6 @@ if ($ompCmd) {
 if (Test-Path "Z:\_references") {
   $env:REFERENCE_ROOT = "Z:\_references"
   $env:REFERENCES = $env:REFERENCE_ROOT
-}
-
-# --- Juniper Project Configuration ---
-if (Test-Path "$HOME\Documents\Juniper") {
-  $env:JUNIPER_ROOT = "$HOME\Documents\Juniper"
-  $env:JUNIPER_ISSUES = "$env:JUNIPER_ROOT\Issues"
-  $env:REPOSITORIES = "$env:JUNIPER_ROOT\Code"
-  $env:JUNIPER_TRAUMA = "$env:REPOSITORIES\juniper-trauma"
-  $env:JUNIPER_NTDS = "$env:REPOSITORIES\juniper-ntds"
-  $env:JUNIPER_REPORTING = "$env:REPOSITORIES\juniper-reporting-database"
-  $env:JUNIPER_DATA = "$env:REPOSITORIES\juniper-data-processing"
-  $env:JUNIPER_MCP = "$env:REPOSITORIES\mcp-mssql"
-  $env:JUNIPER_RULES = "$env:REPOSITORIES\juniper-rules"
-  $env:JUNIPER_PI = "$env:REPOSITORIES\pi-app"
-  $env:JUNIPER_DB = "$env:REPOSITORIES\juniper-db"
-
-  function Set-JuniperLocation { Set-Location $env:JUNIPER_ROOT }
-  function Set-JuniperIssuesLocation { Set-Location $env:JUNIPER_ISSUES }
-
-  Set-Alias -Name 'cdj' -Value 'Set-JuniperLocation' -Scope Global -Force
-  Set-Alias -Name 'cdji' -Value 'Set-JuniperIssuesLocation' -Scope Global -Force
 }
 
 # --- Git Location Navigation ---
