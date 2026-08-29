@@ -32,13 +32,19 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 - Path additions for Oh My Posh and other tools
 
 #### Juniper Project Environment Variables
-- `$env:JUNIPER_ROOT`: $HOME\Documents\Juniper
+- `$env:JUNIPER`: $HOME\Documents\Juniper
+- `$env:JUNIPER_SCRIPTS`: $HOME\Documents\Juniper\Scripts
+- `$env:JUNIPER_CODE`: $HOME\Documents\Juniper\Code
+- `$env:JUNIPER_ISSUES`: $HOME\Documents\Juniper\Issues
+- `$env:REPOSITORIES`: $HOME\Documents\Juniper\Code
 - `$env:JUNIPER_TRAUMA`: $HOME\Documents\Juniper\Code\juniper-trauma
 - `$env:JUNIPER_NTDS`: $HOME\Documents\Juniper\Code\juniper-ntds
 - `$env:JUNIPER_REPORTING`: $HOME\Documents\Juniper\Code\juniper-reporting-database
 - `$env:JUNIPER_DATA`: $HOME\Documents\Juniper\Code\juniper-data-processing
 - `$env:JUNIPER_MCP`: $HOME\Documents\Juniper\Code\mcp-mssql
-- `$env:JUNIPER_ISSUES`: $HOME\Documents\Juniper\Issues
+- `$env:JUNIPER_RULES`: $HOME\Documents\Juniper\Code\juniper-rules
+- `$env:JUNIPER_PI`: $HOME\Documents\Juniper\Code\pi-app
+- `$env:JUNIPER_DB`: $HOME\Documents\Juniper\Code\juniper-db
 
 ## Development Commands
 

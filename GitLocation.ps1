@@ -62,14 +62,15 @@ function ConvertTo-MappedPath {
         $_.DisplayRoot -and $_.DisplayRoot.TrimEnd('\').TrimEnd([char]0) -ieq $shareRoot.TrimEnd('\')
     }
 
-    # Prefer the drive from $env:JUNIPER_ROOT if it maps to the same share
+    # Prefer the drive from $env:JUNIPER (falling back to the legacy $env:JUNIPER_ROOT) if it maps to the same share
     $mapped = $null
-    if ($env:JUNIPER_ROOT -and $env:JUNIPER_ROOT -match '^([A-Z]):') {
+    $preferredRoot = if ($env:JUNIPER) { $env:JUNIPER } else { $env:JUNIPER_ROOT }
+    if ($preferredRoot -and $preferredRoot -match '^([A-Z]):') {
         $preferredDrive = $matches[1]
         $mapped = $allMappedDrives | Where-Object { $_.Name -eq $preferredDrive } | Select-Object -First 1
     }
 
-    # If no match from JUNIPER_ROOT, prefer the current working directory's drive letter
+    # If no match from the preferred root, prefer the current working directory's drive letter
     if (-not $mapped) {
         $currentDrive = (Get-Location).Drive.Name
         $mapped = $allMappedDrives | Where-Object { $_.Name -eq $currentDrive } | Select-Object -First 1
@@ -137,12 +138,18 @@ function Get-GitLocations {
         Gets all available Git repositories and worktrees.
 
     .DESCRIPTION
-        Discovers all Git repositories in the base path and their associated worktrees.
-        Returns objects with Name (folder name) and Path (full path) properties.
+        Discovers all Git repositories and worktrees as immediate subfolders of the base
+        path, plus the well-known repositories pointed to by $env:JUNIPER_SCRIPTS,
+        $env:JUNIPER_ISSUES, and $env:PROFILE_HOME. Each location containing a .git entry
+        is classified by its Type: Repository when .git is a directory, Worktree when
+        .git is a file. Returns objects with Name (folder name), Path (full path), and
+        Type properties, sorted by Name.
 
     .PARAMETER BasePath
-        The base directory to search for Git repositories. Defaults to $env:JUNIPER_ROOT\Code
-        if available, otherwise returns an empty array.
+        The base directory to search for Git repositories and worktrees. Defaults to
+        $env:JUNIPER_CODE if available, otherwise falls back to $env:JUNIPER_ROOT\Code.
+        If neither is set or the resolved path does not exist, only the well-known
+        env-var locations are returned.
 
     .EXAMPLE
         Get-GitLocations
@@ -153,48 +160,45 @@ function Get-GitLocations {
         Returns all repositories and worktrees from C:\Projects.
 
     .OUTPUTS
-        PSCustomObject[] - Array of objects with Name and Path properties.
+        PSCustomObject[] - Array of objects with Name, Path, and Type properties.
     #>
     [CmdletBinding()]
     [OutputType([PSCustomObject[]])]
     param (
         [Parameter(Mandatory=$false)]
-        [string]$BasePath = $(if ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" } else { $null })
+        [string]$BasePath = $(
+            if ($env:JUNIPER_CODE) { $env:JUNIPER_CODE }
+            elseif ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" }
+            else { $null }
+        )
     )
 
-    if (-not $BasePath -or -not (Test-Path $BasePath)) {
-        return @()
-    }
-
-    $locations = @{}
-
-    # Find all repositories (directories with .git)
-    Get-ChildItem -Path $BasePath -Directory | Where-Object {
-        Test-Path (Join-Path $_.FullName ".git")
-    } | ForEach-Object {
-        $repo = $_
-        $locations[$repo.Name] = $repo.FullName
-
-        # Get worktrees for this repo
-        $worktreeOutput = git -C $repo.FullName worktree list --porcelain 2>$null
-        if ($LASTEXITCODE -eq 0 -and $worktreeOutput) {
-            foreach ($line in $worktreeOutput) {
-                if ($line -match '^worktree (.+)$') {
-                    $wtPath = $matches[1]
-                    $wtName = Split-Path -Leaf $wtPath
-                    # Only add if it's different from the repo itself
-                    if ($wtName -ne $repo.Name) {
-                        $locations[$wtName] = $wtPath
-                    }
+    $locations = @(
+        # Every subfolder of BasePath with a .git entry is a location: a directory
+        # means a repository, a file means a worktree (worktrees are always created
+        # as siblings of their repository in the same Code folder).
+        if ($BasePath -and (Test-Path $BasePath)) {
+            Get-ChildItem -Path $BasePath -Directory | ForEach-Object {
+                $gitPath = Join-Path $_.FullName ".git"
+                if (Test-Path $gitPath) {
+                    $type = if (Test-Path $gitPath -PathType Container) { "Repository" } else { "Worktree" }
+                    [PSCustomObject]@{ Name = $_.Name; Path = $_.FullName; Type = $type }
                 }
             }
         }
-    }
 
-    # Return as array of objects sorted by name
-    $locations.GetEnumerator() | ForEach-Object {
-        [PSCustomObject]@{ Name = $_.Key; Path = $_.Value }
-    } | Sort-Object Name
+        # Well-known git repositories outside the Code folder, named by their folder
+        foreach ($extraPath in @($env:JUNIPER_SCRIPTS, $env:JUNIPER_ISSUES, $env:PROFILE_HOME)) {
+            if (-not $extraPath) { continue }
+            $gitPath = Join-Path $extraPath ".git"
+            if (Test-Path $gitPath) {
+                $type = if (Test-Path $gitPath -PathType Container) { "Repository" } else { "Worktree" }
+                [PSCustomObject]@{ Name = Split-Path -Leaf $extraPath; Path = $extraPath; Type = $type }
+            }
+        }
+    )
+
+    $locations | Sort-Object Name -Unique
 }
 
 # Function to switch directly to a Git repository or worktree by name
@@ -245,15 +249,23 @@ function Set-GitLocation {
                     $_.Name,
                     $_.Name,
                     'ParameterValue',
-                    $_.Path  # Tooltip shows full path
+                    "[$($_.Type)] $($_.Path)"  # Tooltip shows type and full path
                 )
             }
         })]
         [ValidateScript({
             if ([string]::IsNullOrWhiteSpace($_)) { return $true }
             $locations = Get-GitLocations
-            if ($locations.Name -contains $_) { $true }
-            else { throw "Unknown git location: $_. Use tab completion to see available options." }
+            if ($locations.Name -contains $_) { return $true }
+            if (-not $locations -or $locations.Count -eq 0) {
+                if ($env:JUNIPER_CODE) {
+                    throw "No git locations found under $env:JUNIPER_CODE - is JUNIPER_CODE set correctly?"
+                }
+                else {
+                    throw "JUNIPER_CODE is not set - cannot discover git locations."
+                }
+            }
+            throw "Unknown git location: $_. Use tab completion to see available options."
         })]
         [string]$Name
     )
@@ -494,13 +506,13 @@ function Select-GitRepository {
         Lists and allows selection from available Git repositories.
 
     .DESCRIPTION
-        Searches for Git repositories (directories containing .git folders) in the specified
-        base path and presents an interactive menu for selection. Switches to the selected
-        repository and shows current branch information.
+        Searches for Git repositories (excluding worktrees) in the specified base path and
+        presents an interactive menu for selection. Switches to the selected repository and
+        shows current branch information.
 
     .PARAMETER BasePath
-        The base directory to search for Git repositories. Defaults to $env:JUNIPER_ROOT\Code
-        if available, otherwise uses the current directory.
+        The base directory to search for Git repositories. Defaults to $env:JUNIPER_CODE
+        if available, otherwise falls back to $env:JUNIPER_ROOT\Code.
 
     .EXAMPLE
         Select-GitRepository
@@ -517,15 +529,18 @@ function Select-GitRepository {
     [OutputType([void])]
     param (
         [Parameter(Mandatory=$false)]
-        [ValidateScript({ Test-Path $_ -PathType Container })]
         [string]$BasePath = $(
-            if ($env:JUNIPER_ROOT) {
-                Join-Path $env:JUNIPER_ROOT "Code"
-            } else {
-                Get-Location
-            }
+            if ($env:JUNIPER_CODE) { $env:JUNIPER_CODE }
+            elseif ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" }
+            else { $null }
         )
     )
+
+    # Check if a base path could be resolved at all
+    if (-not $BasePath) {
+        Write-Error "JUNIPER_CODE is not set - cannot locate git repositories."
+        return
+    }
 
     # Check if base path exists
     if (-not (Test-Path $BasePath)) {
@@ -533,11 +548,9 @@ function Select-GitRepository {
         return
     }
 
-    # Find all directories that contain a .git folder
+    # Find all main repositories (worktrees are excluded)
     Write-Host "`nSearching for Git repositories in $BasePath..." -ForegroundColor Cyan
-    $gitRepos = Get-ChildItem -Path $BasePath -Directory | Where-Object {
-        Test-Path (Join-Path $_.FullName ".git")
-    } | Sort-Object Name
+    $gitRepos = Get-GitLocations -BasePath $BasePath | Where-Object Type -eq 'Repository'
 
     if ($gitRepos.Count -eq 0) {
         Write-Error "No Git repositories found in $BasePath"
@@ -552,7 +565,7 @@ function Select-GitRepository {
     $menuItems = @()
     for ($i = 0; $i -lt $gitRepos.Count; $i++) {
         $repo = $gitRepos[$i]
-        $displayPath = $repo.FullName
+        $displayPath = $repo.Path
 
         # Try to get current branch for this repo
         $branch = ""
@@ -561,10 +574,10 @@ function Select-GitRepository {
             try {
                 if (Get-Command Approve-DotenvDir -ErrorAction SilentlyContinue) {
                     # Approve the repository directory
-                    Approve-DotenvDir -Path $repo.FullName -ErrorAction SilentlyContinue | Out-Null
+                    Approve-DotenvDir -Path $repo.Path -ErrorAction SilentlyContinue | Out-Null
 
                     # Also approve any worktrees of this repository
-                    $wtOutput = git -C $repo.FullName worktree list --porcelain 2>$null
+                    $wtOutput = git -C $repo.Path worktree list --porcelain 2>$null
                     if ($LASTEXITCODE -eq 0 -and $wtOutput) {
                         foreach ($wtLine in $wtOutput) {
                             if ($wtLine -match '^worktree (.+)$') {
@@ -575,10 +588,10 @@ function Select-GitRepository {
                 }
             }
             catch {
-                Write-Debug "Could not approve dotenv directories for '$($repo.FullName)': $_"
+                Write-Debug "Could not approve dotenv directories for '$($repo.Path)': $_"
             }
 
-            Push-Location $repo.FullName
+            Push-Location $repo.Path
             $branchOutput = git branch --show-current 2>$null
             $gitExitCode = $LASTEXITCODE
             if ($gitExitCode -eq 0 -and $branchOutput) {
@@ -586,7 +599,7 @@ function Select-GitRepository {
             }
         }
         catch {
-            Write-Debug "Failed to get branch for $($repo.FullName): $_"
+            Write-Debug "Failed to get branch for $($repo.Path): $_"
         }
         finally {
             if ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
@@ -627,7 +640,7 @@ function Select-GitRepository {
 
     # Switch to selected repository
     $selectedRepo = $gitRepos[$selection]
-    $targetPath = $selectedRepo.FullName
+    $targetPath = $selectedRepo.Path
 
     Set-Location $targetPath
     Write-Host "`nSwitched to: " -NoNewline -ForegroundColor Green
