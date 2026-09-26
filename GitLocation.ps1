@@ -201,6 +201,73 @@ function Get-GitLocations {
     $locations | Sort-Object Name -Unique
 }
 
+# Helper function to get the current repository's worktrees
+function Get-GitWorktrees {
+    <#
+    .SYNOPSIS
+        Gets the worktrees of the Git repository containing the current directory.
+
+    .DESCRIPTION
+        Runs 'git worktree list --porcelain' and parses the output into objects
+        interchangeable with Get-GitLocations entries. The first entry (always the
+        main worktree) is typed Repository; the rest are typed Worktree. Returns an
+        empty array when git is unavailable or the current directory is not inside
+        a git repository.
+
+    .EXAMPLE
+        Get-GitWorktrees
+        Returns the current repository's worktrees, or an empty array outside a repository.
+
+    .OUTPUTS
+        PSCustomObject[] - Array of objects with Name, Path, Type, Branch, and Commit properties.
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject[]])]
+    param ()
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        return @()
+    }
+
+    $worktreeOutput = git worktree list --porcelain 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        return @()
+    }
+
+    $worktrees = @()
+    $currentWorktree = @{}
+
+    foreach ($line in $worktreeOutput) {
+        if ($line -match '^worktree (.+)$') {
+            if ($currentWorktree.Count -gt 0) {
+                $worktrees += [PSCustomObject]$currentWorktree
+                $currentWorktree = @{}
+            }
+            $currentWorktree['Path'] = $matches[1]
+            # git reports paths with forward slashes; Split-Path handles both separators
+            $currentWorktree['Name'] = Split-Path -Leaf $matches[1]
+            $currentWorktree['Type'] = if ($worktrees.Count -eq 0) { 'Repository' } else { 'Worktree' }
+        }
+        elseif ($line -match '^HEAD (.+)$') {
+            $currentWorktree['Commit'] = $matches[1].Substring(0, [Math]::Min(7, $matches[1].Length))
+        }
+        elseif ($line -match '^branch (.+)$') {
+            # Extract just the branch name from refs/heads/branch-name
+            $currentWorktree['Branch'] = $matches[1] -replace '^refs/heads/', ''
+        }
+        elseif ($line -match '^detached$') {
+            $currentWorktree['Branch'] = '(detached HEAD)'
+        }
+    }
+
+    # Add the last worktree
+    if ($currentWorktree.Count -gt 0) {
+        $worktrees += [PSCustomObject]$currentWorktree
+    }
+
+    return $worktrees
+}
+
 # Function to switch directly to a Git repository or worktree by name
 function Set-GitLocation {
     <#
@@ -231,6 +298,8 @@ function Set-GitLocation {
 
     .NOTES
         Press Tab to autocomplete available repository and worktree names.
+        Inside a repository with linked worktrees, completion lists only that
+        repository and its worktrees; elsewhere it lists all known locations.
         The tooltip shows the full path for each option.
 
     .OUTPUTS
@@ -243,18 +312,27 @@ function Set-GitLocation {
         [ArgumentCompleter({
             param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
-            $locations = Get-GitLocations
+            # Inside a repo with linked worktrees, complete only that repo's worktrees;
+            # with just the main checkout (or outside a repo), fall back to the full list
+            $locations = @(Get-GitWorktrees)
+            if ($locations.Count -le 1) { $locations = Get-GitLocations }
             $locations | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
+                $tooltip = "[$($_.Type)] $($_.Path)"  # Tooltip shows type and full path
+                if ($_.PSObject.Properties['Branch'] -and $_.Branch) {
+                    $tooltip += " ($($_.Branch))"
+                }
                 [System.Management.Automation.CompletionResult]::new(
                     $_.Name,
                     $_.Name,
                     'ParameterValue',
-                    "[$($_.Type)] $($_.Path)"  # Tooltip shows type and full path
+                    $tooltip
                 )
             }
         })]
         [ValidateScript({
             if ([string]::IsNullOrWhiteSpace($_)) { return $true }
+            # Current-repo worktrees may live outside JUNIPER_CODE
+            if (@(Get-GitWorktrees).Name -contains $_) { return $true }
             $locations = Get-GitLocations
             if ($locations.Name -contains $_) { return $true }
             if (-not $locations -or $locations.Count -eq 0) {
@@ -276,7 +354,8 @@ function Set-GitLocation {
         return
     }
 
-    $location = Get-GitLocations | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    $location = @(Get-GitWorktrees) + @(Get-GitLocations) |
+        Where-Object { $_.Name -eq $Name } | Select-Object -First 1
 
     if (-not $location) {
         Write-Error "Location not found: $Name"
@@ -1364,54 +1443,11 @@ function Select-GitWorktree {
         return
     }
 
-    # Get worktree list
-    try {
-        $worktreeOutput = git worktree list --porcelain 2>&1
-        $gitExitCode = $LASTEXITCODE
-        if ($gitExitCode -ne 0) {
-            Write-Host "Not in a git repository. Showing available repositories..." -ForegroundColor Yellow
-            Select-GitRepository
-            return
-        }
-    }
-    catch {
-        Write-Error "Failed to execute git worktree list: $_"
-        return
-    }
-
-    # Parse worktree output
-    $worktrees = @()
-    $currentWorktree = @{}
-
-    foreach ($line in $worktreeOutput) {
-        if ($line -match '^worktree (.+)$') {
-            if ($currentWorktree.Count -gt 0) {
-                $worktrees += [PSCustomObject]$currentWorktree
-                $currentWorktree = @{}
-            }
-            $currentWorktree['Path'] = $matches[1]
-        }
-        elseif ($line -match '^HEAD (.+)$') {
-            $currentWorktree['Commit'] = $matches[1].Substring(0, [Math]::Min(7, $matches[1].Length))
-        }
-        elseif ($line -match '^branch (.+)$') {
-            # Extract just the branch name from refs/heads/branch-name
-            $branchFullPath = $matches[1]
-            $currentWorktree['Branch'] = $branchFullPath -replace '^refs/heads/', ''
-        }
-        elseif ($line -match '^detached$') {
-            $currentWorktree['Branch'] = '(detached HEAD)'
-        }
-    }
-
-    # Add the last worktree
-    if ($currentWorktree.Count -gt 0) {
-        $worktrees += [PSCustomObject]$currentWorktree
-    }
-
-    # Check if any worktrees were found
+    # Get the current repository's worktrees
+    $worktrees = @(Get-GitWorktrees)
     if ($worktrees.Count -eq 0) {
-        Write-Error "No worktrees found"
+        Write-Host "Not in a git repository. Showing available repositories..." -ForegroundColor Yellow
+        Select-GitRepository
         return
     }
 
