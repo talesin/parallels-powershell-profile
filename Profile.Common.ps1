@@ -86,6 +86,13 @@ if (-not (Get-Module -Name PSReadLine)) {
 Set-PSReadLineOption -EditMode Vi
 Set-PSReadLineOption -PredictionSource HistoryAndPlugin -PredictionViewStyle ListView
 
+# --- posh-git (git tab completion only; Oh My Posh owns the prompt) ---
+if (Get-Module -ListAvailable -Name posh-git) {
+  Import-Module posh-git
+  $GitPromptSettings.EnablePromptStatus = $false
+  $GitPromptSettings.EnableFileStatus = $false
+}
+
 # --- Oh My Posh — cached init script (avoids spawning oh-my-posh.exe every shell) ---
 $ompCmd = Get-Command oh-my-posh -ErrorAction SilentlyContinue
 if ($ompCmd) {
