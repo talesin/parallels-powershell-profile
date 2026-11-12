@@ -268,11 +268,52 @@ function Get-GitWorktrees {
     return $worktrees
 }
 
+# Helper function to resolve a folder name or branch name to a git location
+function Resolve-GitLocation {
+    <#
+    .SYNOPSIS
+        Resolves a folder name or branch name to a Git repository or worktree.
+
+    .DESCRIPTION
+        Looks up a location by exact, case-insensitive match in this order: the folder
+        name of a worktree in the current repository, the branch checked out in a worktree
+        of the current repository, then the folder name of any known repository or worktree.
+        A folder name takes precedence over a branch name. Branch lookup is scoped to the
+        current repository's worktrees.
+
+    .PARAMETER Name
+        The folder name or branch name to resolve.
+
+    .OUTPUTS
+        System.Management.Automation.PSCustomObject - The matching location, or $null
+        when nothing matches.
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    param (
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    $worktrees = @(Get-GitWorktrees)
+
+    $match = $worktrees | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    if ($match) { return $match }
+
+    $match = $worktrees | Where-Object {
+        $_.PSObject.Properties['Branch'] -and $_.Branch -and
+        $_.Branch -ne '(detached HEAD)' -and $_.Branch -eq $Name
+    } | Select-Object -First 1
+    if ($match) { return $match }
+
+    return Get-GitLocations | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+}
+
 # Function to switch directly to a Git repository or worktree by name
 function Set-GitLocation {
     <#
     .SYNOPSIS
-        Switches to a Git repository or worktree by folder name, or shows interactive menu.
+        Switches to a Git repository or worktree by folder name or branch name, or shows interactive menu.
 
     .DESCRIPTION
         Unified function for git navigation. When called with a name, switches directly
@@ -280,7 +321,9 @@ function Set-GitLocation {
         shows an interactive menu for selection.
 
     .PARAMETER Name
-        The folder name of the repository or worktree to switch to.
+        The folder name of the repository or worktree to switch to. A branch name
+        checked out in one of the current repository's worktrees is also accepted;
+        a folder name takes precedence when both match.
         Supports tab completion for available locations.
         If not provided, shows an interactive menu.
 
@@ -296,11 +339,16 @@ function Set-GitLocation {
         Set-GitLocation juniper-trauma-feature-branch
         Switches to the juniper-trauma-feature-branch worktree.
 
+    .EXAMPLE
+        Set-GitLocation develop
+        From inside any juniper-trauma worktree, switches to the worktree with develop checked out.
+
     .NOTES
         Press Tab to autocomplete available repository and worktree names.
         Inside a repository with linked worktrees, completion lists only that
         repository and its worktrees; elsewhere it lists all known locations.
-        The tooltip shows the full path for each option.
+        Inside a repository, branch names checked out in its worktrees are also
+        offered. The tooltip shows the full path for each option.
 
     .OUTPUTS
         None. Changes the current directory to the specified location.
@@ -314,7 +362,8 @@ function Set-GitLocation {
 
             # Inside a repo with linked worktrees, complete only that repo's worktrees;
             # with just the main checkout (or outside a repo), fall back to the full list
-            $locations = @(Get-GitWorktrees)
+            $worktrees = @(Get-GitWorktrees)
+            $locations = $worktrees
             if ($locations.Count -le 1) { $locations = Get-GitLocations }
             $locations | Where-Object { $_.Name -like "$wordToComplete*" } | ForEach-Object {
                 $tooltip = "[$($_.Type)] $($_.Path)"  # Tooltip shows type and full path
@@ -328,13 +377,26 @@ function Set-GitLocation {
                     $tooltip
                 )
             }
+
+            # Branch names checked out in the current repository's worktrees
+            $worktrees | Where-Object {
+                $_.PSObject.Properties['Branch'] -and $_.Branch -and
+                $_.Branch -ne '(detached HEAD)' -and
+                $_.Branch -ne $_.Name -and
+                $_.Branch -like "$wordToComplete*"
+            } | ForEach-Object {
+                [System.Management.Automation.CompletionResult]::new(
+                    $_.Branch,
+                    $_.Branch,
+                    'ParameterValue',
+                    "[Branch] $($_.Path) ($($_.Name))"
+                )
+            }
         })]
         [ValidateScript({
             if ([string]::IsNullOrWhiteSpace($_)) { return $true }
-            # Current-repo worktrees may live outside JUNIPER_CODE
-            if (@(Get-GitWorktrees).Name -contains $_) { return $true }
+            if (Resolve-GitLocation -Name $_) { return $true }
             $locations = Get-GitLocations
-            if ($locations.Name -contains $_) { return $true }
             if (-not $locations -or $locations.Count -eq 0) {
                 if ($env:JUNIPER_CODE) {
                     throw "No git locations found under $env:JUNIPER_CODE - is JUNIPER_CODE set correctly?"
@@ -343,7 +405,7 @@ function Set-GitLocation {
                     throw "JUNIPER_CODE is not set - cannot discover git locations."
                 }
             }
-            throw "Unknown git location: $_. Use tab completion to see available options."
+            throw "Unknown git location or branch: $_. Use tab completion to see available options."
         })]
         [string]$Name
     )
@@ -354,8 +416,7 @@ function Set-GitLocation {
         return
     }
 
-    $location = @(Get-GitWorktrees) + @(Get-GitLocations) |
-        Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    $location = Resolve-GitLocation -Name $Name
 
     if (-not $location) {
         Write-Error "Location not found: $Name"
