@@ -56,7 +56,8 @@ function Set-WindowsTerminalTabColor {
         [switch]$Reset
     )
 
-    if (-not $env:WT_SESSION) { return }
+    # Zellij swallows the Windows Terminal tab-colour escape.
+    if (-not $env:WT_SESSION -or $env:ZELLIJ) { return }
 
     if ($Reset) {
         [Console]::Write("`e[2,|")

@@ -116,6 +116,19 @@ if ($ompCmd) {
   if (Test-Path $ompCachePath) { . $ompCachePath }
 }
 
+# --- Zellij — new panes and tabs start in the focused pane's directory ---
+# Zellij reads the directory from the pane's process, which Set-Location leaves
+# untouched, so the process directory is synced to $PWD before each prompt.
+# Oh My Posh calls Set-PoshContext before rendering.
+if ($env:ZELLIJ) {
+  function Sync-ProcessWorkingDirectory {
+    if ($PWD.Provider.Name -eq 'FileSystem') {
+      try { [Environment]::CurrentDirectory = $PWD.ProviderPath } catch { }
+    }
+  }
+  New-Alias -Name 'Set-PoshContext' -Value 'Sync-ProcessWorkingDirectory' -Scope Global -Force
+}
+
 # --- References ---
 if (Test-Path "Z:\_references") {
   $env:REFERENCE_ROOT = "Z:\_references"

@@ -11,6 +11,7 @@ This is a PowerShell configuration directory containing user profiles, custom mo
 - **Modules/**: Custom and installed PowerShell modules (currently includes SqlServer module)
 - **Scripts/**: Custom PowerShell scripts and utilities
 - **Help/**: PowerShell help documentation for various modules
+- **zellij/**: Zellij terminal configuration and install script
 
 ## References
 
@@ -45,6 +46,10 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 - `$env:JUNIPER_RULES`: $HOME\Documents\Juniper\Code\juniper-rules
 - `$env:JUNIPER_PI`: $HOME\Documents\Juniper\Code\pi-app
 - `$env:JUNIPER_DB`: $HOME\Documents\Juniper\Code\juniper-db
+
+## Zellij
+
+The Zellij config is versioned in `zellij/` (`config.kdl`, `layouts/default.kdl`). Zellij finds it through the user-level `ZELLIJ_CONFIG_DIR` environment variable. `zellij/Install-ZellijConfig.ps1` sets that variable, copies the `zellij-tab-title.wasm` plugin into `%APPDATA%\Zellij\data\plugins`, and seeds the plugin's permissions in `%LOCALAPPDATA%\Zellij\cache\permissions.kdl`. It also creates the `Zellij 💻` Start menu shortcut, which runs `zellij-terminal.exe --create 💻` to open the Zellij terminal on the `💻` session, creating it if needed. Panes run `pwsh`. The stock `%APPDATA%\Zellij\config\config.kdl` is unused.
 
 ## Development Commands
 
