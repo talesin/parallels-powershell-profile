@@ -10,14 +10,6 @@ $script:IsElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.W
 $script:AdminTabColor = @{ Foreground = 15; Background = 9 }  # white on bright red
 
 $script:TabColorMap = [ordered]@{
-    "$env:JUNIPER_TRAUMA*"         = @{ Foreground = 15; Background = 4  }  # white on blue
-    "$env:JUNIPER_NTDS*"           = @{ Foreground = 0;  Background = 6  }  # black on cyan
-    "$env:JUNIPER_REPORTING*"      = @{ Foreground = 15; Background = 5  }  # white on magenta
-    "$env:JUNIPER_DATA*"           = @{ Foreground = 0;  Background = 2  }  # black on green
-    "$env:JUNIPER_RULES*"          = @{ Foreground = 15; Background = 12 }  # white on bright blue
-    "$env:JUNIPER_ISSUES*"         = @{ Foreground = 0;  Background = 3  }  # black on yellow
-    "$env:JUNIPER_PI*"             = @{ Foreground = 15; Background = 13 }  # white on bright magenta
-    "$env:JUNIPER_DB*"             = @{ Foreground = 0; Background = 10 } # black on bright green
     "$env:PROFILE_HOME*"           = @{ Foreground = 15; Background = 11  }  # white on bright black
     "C:\Windows\System32*"         = @{ Foreground = 15; Background = 1  }  # white on red (warning)
 }
@@ -65,6 +57,41 @@ function Set-WindowsTerminalTabColor {
     else {
         [Console]::Write("`e[2;$Foreground;$Background,|")
     }
+}
+
+function Add-TabColorRule {
+    <#
+    .SYNOPSIS
+    Add a tab color rule for a directory tree, taking precedence over existing rules.
+    .DESCRIPTION
+    Registers the wildcard pattern "<Path>*" in $script:TabColorMap with the given ANSI palette
+    indices (0-15). The rule is inserted at the front of the map so it wins over rules added
+    earlier. Re-adding the same path replaces its previous rule.
+    .EXAMPLE
+    Add-TabColorRule -Path C:\Projects\my-repo -Foreground 15 -Background 4
+    Colors the tab white-on-blue for any directory under C:\Projects\my-repo.
+    #>
+    [CmdletBinding()]
+    [OutputType([void])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(0, 15)]
+        [int]$Foreground,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(0, 15)]
+        [int]$Background
+    )
+
+    $key = "$Path*"
+    if ($script:TabColorMap.Contains($key)) {
+        $script:TabColorMap.Remove($key)
+    }
+    $script:TabColorMap.Insert(0, $key, @{ Foreground = $Foreground; Background = $Background })
 }
 
 function Set-TabColorForCurrentPath {

@@ -62,9 +62,9 @@ function ConvertTo-MappedPath {
         $_.DisplayRoot -and $_.DisplayRoot.TrimEnd('\').TrimEnd([char]0) -ieq $shareRoot.TrimEnd('\')
     }
 
-    # Prefer the drive from $env:JUNIPER (falling back to the legacy $env:JUNIPER_ROOT) if it maps to the same share
+    # Prefer the drive from $env:REPOSITORIES if it maps to the same share
     $mapped = $null
-    $preferredRoot = if ($env:JUNIPER) { $env:JUNIPER } else { $env:JUNIPER_ROOT }
+    $preferredRoot = $env:REPOSITORIES
     if ($preferredRoot -and $preferredRoot -match '^([A-Z]):') {
         $preferredDrive = $matches[1]
         $mapped = $allMappedDrives | Where-Object { $_.Name -eq $preferredDrive } | Select-Object -First 1
@@ -139,17 +139,16 @@ function Get-GitLocations {
 
     .DESCRIPTION
         Discovers all Git repositories and worktrees as immediate subfolders of the base
-        path, plus the well-known repositories pointed to by $env:JUNIPER_SCRIPTS,
-        $env:JUNIPER_ISSUES, and $env:PROFILE_HOME. Each location containing a .git entry
+        path, plus the extra repositories listed in $env:GIT_EXTRA_LOCATIONS
+        (semicolon-separated) and $env:PROFILE_HOME. Each location containing a .git entry
         is classified by its Type: Repository when .git is a directory, Worktree when
         .git is a file. Returns objects with Name (folder name), Path (full path), and
         Type properties, sorted by Name.
 
     .PARAMETER BasePath
         The base directory to search for Git repositories and worktrees. Defaults to
-        $env:JUNIPER_CODE if available, otherwise falls back to $env:JUNIPER_ROOT\Code.
-        If neither is set or the resolved path does not exist, only the well-known
-        env-var locations are returned.
+        $env:REPOSITORIES. If it is not set or the path does not exist, only the
+        extra locations are returned.
 
     .EXAMPLE
         Get-GitLocations
@@ -166,17 +165,13 @@ function Get-GitLocations {
     [OutputType([PSCustomObject[]])]
     param (
         [Parameter(Mandatory=$false)]
-        [string]$BasePath = $(
-            if ($env:JUNIPER_CODE) { $env:JUNIPER_CODE }
-            elseif ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" }
-            else { $null }
-        )
+        [string]$BasePath = $env:REPOSITORIES
     )
 
     $locations = @(
         # Every subfolder of BasePath with a .git entry is a location: a directory
         # means a repository, a file means a worktree (worktrees are always created
-        # as siblings of their repository in the same Code folder).
+        # as siblings of their repository in the same base path).
         if ($BasePath -and (Test-Path $BasePath)) {
             Get-ChildItem -Path $BasePath -Directory | ForEach-Object {
                 $gitPath = Join-Path $_.FullName ".git"
@@ -187,8 +182,8 @@ function Get-GitLocations {
             }
         }
 
-        # Well-known git repositories outside the Code folder, named by their folder
-        foreach ($extraPath in @($env:JUNIPER_SCRIPTS, $env:JUNIPER_ISSUES, $env:PROFILE_HOME)) {
+        # Extra git repositories outside the base path, named by their folder
+        foreach ($extraPath in @($env:GIT_EXTRA_LOCATIONS -split ';') + @($env:PROFILE_HOME)) {
             if (-not $extraPath) { continue }
             $gitPath = Join-Path $extraPath ".git"
             if (Test-Path $gitPath) {
@@ -332,16 +327,16 @@ function Set-GitLocation {
         Shows the interactive menu to select a repository or worktree.
 
     .EXAMPLE
-        Set-GitLocation juniper-trauma
-        Switches to the juniper-trauma repository.
+        Set-GitLocation my-repo
+        Switches to the my-repo repository.
 
     .EXAMPLE
-        Set-GitLocation juniper-trauma-feature-branch
-        Switches to the juniper-trauma-feature-branch worktree.
+        Set-GitLocation my-repo-feature-branch
+        Switches to the my-repo-feature-branch worktree.
 
     .EXAMPLE
         Set-GitLocation develop
-        From inside any juniper-trauma worktree, switches to the worktree with develop checked out.
+        From inside any my-repo worktree, switches to the worktree with develop checked out.
 
     .NOTES
         Press Tab to autocomplete available repository and worktree names.
@@ -398,11 +393,11 @@ function Set-GitLocation {
             if (Resolve-GitLocation -Name $_) { return $true }
             $locations = Get-GitLocations
             if (-not $locations -or $locations.Count -eq 0) {
-                if ($env:JUNIPER_CODE) {
-                    throw "No git locations found under $env:JUNIPER_CODE - is JUNIPER_CODE set correctly?"
+                if ($env:REPOSITORIES) {
+                    throw "No git locations found under $env:REPOSITORIES - is REPOSITORIES set correctly?"
                 }
                 else {
-                    throw "JUNIPER_CODE is not set - cannot discover git locations."
+                    throw "REPOSITORIES is not set - cannot discover git locations."
                 }
             }
             throw "Unknown git location or branch: $_. Use tab completion to see available options."
@@ -651,8 +646,7 @@ function Select-GitRepository {
         shows current branch information.
 
     .PARAMETER BasePath
-        The base directory to search for Git repositories. Defaults to $env:JUNIPER_CODE
-        if available, otherwise falls back to $env:JUNIPER_ROOT\Code.
+        The base directory to search for Git repositories. Defaults to $env:REPOSITORIES.
 
     .EXAMPLE
         Select-GitRepository
@@ -669,16 +663,12 @@ function Select-GitRepository {
     [OutputType([void])]
     param (
         [Parameter(Mandatory=$false)]
-        [string]$BasePath = $(
-            if ($env:JUNIPER_CODE) { $env:JUNIPER_CODE }
-            elseif ($env:JUNIPER_ROOT) { Join-Path $env:JUNIPER_ROOT "Code" }
-            else { $null }
-        )
+        [string]$BasePath = $env:REPOSITORIES
     )
 
     # Check if a base path could be resolved at all
     if (-not $BasePath) {
-        Write-Error "JUNIPER_CODE is not set - cannot locate git repositories."
+        Write-Error "REPOSITORIES is not set - cannot locate git repositories."
         return
     }
 

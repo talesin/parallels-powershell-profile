@@ -138,7 +138,7 @@ if (Test-Path $MailPath) {
 #region Harvest 1:1 chat partners from exported files
 
 # Exported 1:1 chat files (_messages.md) contain a metadata line like:
-#   > email: <Carlos.Cortez@example.com>
+#   > email: <john.citizen@example.com>
 $emailPattern = '^>\s*email:\s*<([^>]+)>'
 
 if (Test-Path $PeoplePath) {

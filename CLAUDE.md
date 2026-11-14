@@ -25,27 +25,28 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 - **ps-dotenv module**: For .env file support with pre-approved directories
 - **Oh My Posh**: Terminal prompt customization with config at `$HOME\.omp.json`
 - **Git Bash integration**: Via `$env:CLAUDE_CODE_GIT_BASH_PATH`
-- **Navigation system**: Quick access aliases and environment variables for all Juniper projects
 
 ### Key Environment Variables
 - `$env:GIT_BASH`: Points to Git Bash executable
 - `$env:CLAUDE_CODE_GIT_BASH_PATH`: Used by Claude Code for Git operations
 - Path additions for Oh My Posh and other tools
 
-#### Juniper Project Environment Variables
-- `$env:JUNIPER`: $HOME\Documents\Juniper
-- `$env:JUNIPER_SCRIPTS`: $HOME\Documents\Juniper\Scripts
-- `$env:JUNIPER_CODE`: $HOME\Documents\Juniper\Code
-- `$env:JUNIPER_ISSUES`: $HOME\Documents\Juniper\Issues
-- `$env:REPOSITORIES`: $HOME\Documents\Juniper\Code
-- `$env:JUNIPER_TRAUMA`: $HOME\Documents\Juniper\Code\juniper-trauma
-- `$env:JUNIPER_NTDS`: $HOME\Documents\Juniper\Code\juniper-ntds
-- `$env:JUNIPER_REPORTING`: $HOME\Documents\Juniper\Code\juniper-reporting-database
-- `$env:JUNIPER_DATA`: $HOME\Documents\Juniper\Code\juniper-data-processing
-- `$env:JUNIPER_MCP`: $HOME\Documents\Juniper\Code\mcp-mssql
-- `$env:JUNIPER_RULES`: $HOME\Documents\Juniper\Code\juniper-rules
-- `$env:JUNIPER_PI`: $HOME\Documents\Juniper\Code\pi-app
-- `$env:JUNIPER_DB`: $HOME\Documents\Juniper\Code\juniper-db
+## Machine-local configuration
+
+`Profile.Common.ps1` dot-sources `~/.config/env.local.ps1` when it exists, after the profile's own functions and aliases are defined, so the file can call them and override defaults. It lives outside the repo and holds anything specific to one machine or employer. Hooks it can set:
+
+- `$env:REPOSITORIES`: base directory that `cdgit` and `Get-GitLocations` scan for repositories and worktrees
+- `$env:GIT_EXTRA_LOCATIONS`: semicolon-separated extra repository paths outside that base directory
+- `Add-TabColorRule -Path <dir> -Foreground <0-15> -Background <0-15>`: Windows Terminal tab colour for a directory tree
+
+```powershell
+$env:REPOSITORIES = "$HOME\Projects"
+$env:GIT_EXTRA_LOCATIONS = "$HOME\Notes;$HOME\dotfiles"
+
+if (Get-Command Add-TabColorRule -ErrorAction SilentlyContinue) {
+  Add-TabColorRule -Path "$HOME\Projects\my-repo" -Foreground 15 -Background 4  # white on blue
+}
+```
 
 ## Zellij
 
@@ -77,31 +78,16 @@ Dotenv\Update-Dotenv
 Approve-DotenvDir -Path "C:\dev" -Recurse
 ```
 
-### Quick Navigation
-```powershell
-# Navigate to Juniper project directories using aliases:
-cdj     # Juniper root directory
-cdjt    # juniper-trauma
-cdjn    # juniper-ntds
-cdjr    # juniper-reporting-database
-cdjd    # juniper-data-processing
-cdjm    # mcp-mssql
-cdji    # Juniper Issues
-
-# Or use environment variables in scripts:
-Set-Location $env:JUNIPER_TRAUMA
-Push-Location $env:JUNIPER_REPORTING
-```
-
 ## Architecture Notes
 
 ### Profile Loading Order
 1. Profile scripts import `Profile.Common.ps1`
 2. ps-dotenv module is loaded and configured
-3. Environment variables are set (Git Bash, Oh My Posh paths, Juniper project paths)
+3. Environment variables are set (Git Bash, Oh My Posh paths)
 4. Oh My Posh is initialized with custom config
 5. Custom functions and aliases are defined
-6. Pre-approved dotenv directories are configured
+6. `~/.config/env.local.ps1` is dot-sourced if present
+7. Pre-approved dotenv directories are configured
 
 ### Module Organization
 - **SqlServer Module**: Full Microsoft SQL Server PowerShell module (v22.4.5.1) with comprehensive cmdlets for database management, Always On availability groups, and SQL assessment
@@ -109,14 +95,6 @@ Push-Location $env:JUNIPER_REPORTING
 
 ### Custom Functions
 - `Set-EnvVar`: Hook function that runs before Oh My Posh render to update dotenv
-- **Navigation Functions**: Quick access to all Juniper project directories
-  - `Set-JuniperLocation`: Root Juniper directory (aliased as `cdj`)
-  - `Set-JuniperTraumaLocation`: juniper-trauma project (aliased as `cdjt`)
-  - `Set-JuniperNtdsLocation`: juniper-ntds project (aliased as `cdjn`)
-  - `Set-JuniperReportingLocation`: juniper-reporting-database project (aliased as `cdjr`)
-  - `Set-JuniperDataLocation`: juniper-data-processing project (aliased as `cdjd`)
-  - `Set-JuniperMcpLocation`: mcp-mssql project (aliased as `cdjm`)
-  - `Set-JuniperIssuesLocation`: Juniper Issues directory (aliased as `cdji`)
 
 ## Working with this Repository
 
@@ -151,4 +129,3 @@ The configuration integrates with:
 - **Scoop package manager**: For ps-dotenv module installation
 - **Oh My Posh**: For terminal theming
 - **Git Bash**: For Git operations via Claude Code
-- **Juniper development environment**: With pre-configured project paths

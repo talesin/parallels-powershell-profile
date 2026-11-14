@@ -22,35 +22,11 @@ if (Test-Path "$env:PROFILE_HOME\.secrets.ps1") {
   . "$env:PROFILE_HOME\.secrets.ps1"
 }
 
-# --- Juniper Project Configuration ---
-if (Test-Path "$HOME\Documents\Juniper") {
-  $env:JUNIPER = "$HOME\Documents\Juniper"
-  $env:JUNIPER_SCRIPTS = "$env:JUNIPER\Scripts"
-  $env:JUNIPER_CODE = "$env:JUNIPER\Code"
-  $env:JUNIPER_ISSUES = "$env:JUNIPER\Issues"
-  $env:REPOSITORIES = "$env:JUNIPER\Code"
-  $env:JUNIPER_TRAUMA = "$env:JUNIPER_CODE\juniper-trauma"
-  $env:JUNIPER_NTDS = "$env:JUNIPER_CODE\juniper-ntds"
-  $env:JUNIPER_REPORTING = "$env:JUNIPER_CODE\juniper-reporting-database"
-  $env:JUNIPER_DATA = "$env:JUNIPER_CODE\juniper-data-processing"
-  $env:JUNIPER_MCP = "$env:JUNIPER_CODE\mcp-mssql"
-  $env:JUNIPER_RULES = "$env:JUNIPER_CODE\juniper-rules"
-  $env:JUNIPER_PI = "$env:JUNIPER_CODE\pi-app"
-  $env:JUNIPER_DB = "$env:JUNIPER_CODE\juniper-db"
-
-  function Set-JuniperLocation { Set-Location $env:JUNIPER }
-  function Set-JuniperIssuesLocation { Set-Location $env:JUNIPER_ISSUES }
-
-  Set-Alias -Name 'cdj' -Value 'Set-JuniperLocation' -Scope Global -Force
-  Set-Alias -Name 'cdji' -Value 'Set-JuniperIssuesLocation' -Scope Global -Force
-}
-
 # --- PATH ---
 $env:Path = (($env:Path -split ";") + @(
     "$env:PROFILE_HOME\Scripts",
     "$HOME\.local\bin",
-    "$env:LOCALAPPDATA\Programs\oh-my-posh\bin",
-    "$env:JUNIPER_SCRIPTS"
+    "$env:LOCALAPPDATA\Programs\oh-my-posh\bin"
   ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique) -join ";"
 
 # --- PATHEXT: let PowerShell run .ps1 scripts on PATH by base name ---
@@ -152,6 +128,15 @@ if (Test-Path $tabColorPath) {
 # --- Aliases and Functions ---
 . "$env:PROFILE_HOME\Aliases.ps1"
 . "$env:PROFILE_HOME\Functions.ps1"
+
+# --- Machine-local configuration (lives outside the repo) ---
+$localEnvPath = Join-Path $HOME '.config\env.local.ps1'
+if (Test-Path -LiteralPath $localEnvPath -PathType Leaf) {
+  . $localEnvPath
+  if (Get-Command Set-TabColorForCurrentPath -ErrorAction SilentlyContinue) {
+    Set-TabColorForCurrentPath
+  }
+}
 
 # --- Deferred initialization — runs after first prompt via OnIdle events ---
 $global:__profileDeferredQueue = [System.Collections.Queue]::new()
