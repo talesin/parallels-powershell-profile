@@ -1268,6 +1268,93 @@ function New-GitWorktree {
     }
 }
 
+# Helper: confirm a worktree folder still has its .git link and git resolves it as its own work tree
+function Test-GitWorktreeIntact {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path
+    )
+
+    # The .git entry is required: without it git walks up and answers on behalf of an ancestor repository.
+    if (-not (Test-Path -LiteralPath (Join-Path $Path '.git'))) {
+        return $false
+    }
+
+    git -C $Path rev-parse --is-inside-work-tree *> $null
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Helper: find processes whose executable or command line references a worktree path
+function Get-WorktreeLockCandidates {
+    [CmdletBinding()]
+    [OutputType([PSCustomObject[]])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path
+    )
+
+    try {
+        $needles = @(($Path -replace '/', '\'), ($Path -replace '\\', '/')) | Select-Object -Unique
+        $found = foreach ($proc in (Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)) {
+            if ($proc.ProcessId -eq $PID) { continue }
+            $hit = $false
+            foreach ($needle in $needles) {
+                foreach ($text in @($proc.ExecutablePath, $proc.CommandLine)) {
+                    if ($text -and $text.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        $hit = $true
+                    }
+                }
+            }
+            if ($hit) {
+                [PSCustomObject]@{ Name = $proc.Name; ProcessId = [int]$proc.ProcessId }
+            }
+        }
+        return @($found)
+    }
+    catch {
+        Write-Verbose "Could not query processes: $_"
+        return @()
+    }
+}
+
+# Helper: delete a folder with a plain attempt, then a retry after clearing read-only attributes
+function Remove-WorktreeTombstone {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param (
+        [Parameter(Mandatory=$true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Path
+    )
+
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Verbose "First removal attempt failed: $_"
+        Write-Host "Retrying with additional permissions..." -ForegroundColor Yellow
+    }
+
+    try {
+        Get-ChildItem -LiteralPath $Path -Recurse -Force | ForEach-Object {
+            if ($_.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
+                $_.Attributes = $_.Attributes -bxor [System.IO.FileAttributes]::ReadOnly
+            }
+        }
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        return $true
+    }
+    catch {
+        Write-Verbose "Second removal attempt failed: $_"
+        return $false
+    }
+}
+
 # Function to remove a git worktree
 function Remove-GitWorktree {
     <#
@@ -1275,9 +1362,15 @@ function Remove-GitWorktree {
         Removes a Git worktree after validation.
 
     .DESCRIPTION
-        Safely removes a Git worktree by performing checks for uncommitted changes,
-        verifying it's not the main worktree, and prompting for confirmation.
-        Also removes the worktree directory from the file system.
+        Safely removes a Git worktree. It refuses the main worktree, then checks the
+        worktree for uncommitted changes and asks for confirmation. The worktree folder
+        is renamed to a sibling tombstone before anything is deleted; Windows refuses the
+        rename while a process uses the folder, so removal either happens completely or
+        leaves everything untouched, and the user can retry or cancel. After the rename
+        the Git metadata is pruned and the tombstone is deleted. A folder left behind by
+        an interrupted removal is no longer a valid worktree; the dirty check is skipped
+        for it and, after confirmation, the stale metadata is pruned and the leftover
+        folder is deleted.
 
     .PARAMETER SelectedWorktree
         The worktree object to remove.
@@ -1332,13 +1425,15 @@ function Remove-GitWorktree {
     Write-Host "$branch" -ForegroundColor Green
     Write-Host ""
 
+    $mainPath = ConvertTo-MappedPath -InputPath $AllWorktrees[0].Path
+
     # Check if the worktree directory exists
-    if (-not (Test-Path $worktreePath)) {
+    if (-not (Test-Path -LiteralPath $worktreePath)) {
         Write-Warning "Worktree path does not exist: $worktreePath"
         Write-Host "Attempting to prune from git anyway..." -ForegroundColor Yellow
 
         try {
-            git worktree prune 2>&1 | Out-Null
+            git -C $mainPath worktree prune 2>&1 | Out-Null
             Write-Host "Worktree pruned successfully." -ForegroundColor Green
         }
         catch {
@@ -1347,37 +1442,42 @@ function Remove-GitWorktree {
         return
     }
 
-    # Check if worktree is dirty
-    try {
-        Push-Location $worktreePath
-        $status = git status --porcelain 2>&1
-        $gitExitCode = $LASTEXITCODE
+    $isIntact = Test-GitWorktreeIntact -Path $worktreePath
 
-        if ($gitExitCode -ne 0) {
-            Write-Error "Failed to check worktree status: $status"
+    if ($isIntact) {
+        # Check if worktree is dirty
+        try {
+            $status = git -C $worktreePath status --porcelain 2>&1
+            $gitExitCode = $LASTEXITCODE
+
+            if ($gitExitCode -ne 0) {
+                Write-Error "Failed to check worktree status: $status"
+                return
+            }
+
+            if ($status) {
+                Write-Error "Worktree has uncommitted changes. Please commit or discard changes before removing."
+                Write-Host "`nUncommitted changes:" -ForegroundColor Yellow
+                Write-Host ($status | Out-String) -ForegroundColor DarkGray
+                return
+            }
+        }
+        catch {
+            Write-Error "Failed to check worktree status: $_"
             return
         }
 
-        if ($status) {
-            Write-Error "Worktree has uncommitted changes. Please commit or discard changes before removing."
-            Write-Host "`nUncommitted changes:" -ForegroundColor Yellow
-            Write-Host ($status | Out-String) -ForegroundColor DarkGray
-            return
-        }
+        Write-Host "Are you sure you want to remove this worktree? " -NoNewline -ForegroundColor Yellow
+        Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
     }
-    catch {
-        Write-Error "Failed to check worktree status: $_"
-        return
-    }
-    finally {
-        if ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
-            Pop-Location
-        }
+    else {
+        $itemCount = @(Get-ChildItem -LiteralPath $worktreePath -Force -Recurse -ErrorAction SilentlyContinue).Count
+        Write-Warning "This folder is a leftover from an interrupted removal and is no longer a valid worktree."
+        Write-Host "$itemCount item(s) remain inside it." -ForegroundColor Yellow
+        Write-Host "Finish the cleanup? " -NoNewline -ForegroundColor Yellow
+        Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
     }
 
-    # Confirm deletion
-    Write-Host "Are you sure you want to remove this worktree? " -NoNewline -ForegroundColor Yellow
-    Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
     $confirmation = Read-Host
 
     if ($confirmation -ne 'y' -and $confirmation -ne 'Y') {
@@ -1385,54 +1485,103 @@ function Remove-GitWorktree {
         return
     }
 
-    # Remove the worktree
-    # Strategy: Delete the directory first (using drive letter path), then prune Git metadata
-    # This avoids Git's UNC path permission issues when it tries to delete the directory
+    # Move the shell out of the way so it does not hold the folder
+    $trimChars = [char[]]@('\', '/')
+    $worktreeFull = ($worktreePath -replace '/', '\').TrimEnd($trimChars)
+    $isInsideWorktree = {
+        param([string]$Candidate)
+        $full = ($Candidate -replace '/', '\').TrimEnd($trimChars)
+        $full -ieq $worktreeFull -or $full.StartsWith("$worktreeFull\", [System.StringComparison]::OrdinalIgnoreCase)
+    }
+
+    if (& $isInsideWorktree $PWD.ProviderPath) {
+        Set-Location -LiteralPath $mainPath
+        Write-Host "Moved shell to the main worktree: $mainPath" -ForegroundColor Cyan
+    }
+    # pwsh does not sync the process working directory with $PWD, so a shell started
+    # inside the worktree still holds a handle on it after Set-Location.
+    if (& $isInsideWorktree ([Environment]::CurrentDirectory)) {
+        [Environment]::CurrentDirectory = $mainPath
+    }
+
+    $parentPath = Split-Path -Parent $worktreeFull
+    $leafName = Split-Path -Leaf $worktreeFull
+
     try {
-        # First, forcibly remove the directory and all its contents
-        if (Test-Path $worktreePath) {
-            Write-Host "`nRemoving worktree directory..." -ForegroundColor Cyan
-
-            # First attempt: Standard removal with force
-            try {
-                Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
-                Write-Host "Worktree directory deleted successfully!" -ForegroundColor Green
-            }
-            catch {
-                Write-Verbose "First removal attempt failed: $_"
-                Write-Host "Retrying with additional permissions..." -ForegroundColor Yellow
-
-                # Second attempt: Remove read-only attributes and retry
+        if ($isIntact) {
+            # A rename is atomic, and Windows refuses it when a process has the folder as its
+            # working directory or holds files inside it open, in which case nothing on disk has changed.
+            $tombstonePath = $null
+            while (-not $tombstonePath) {
+                $tombstoneLeaf = "$leafName.removing-$([guid]::NewGuid().ToString('N').Substring(0,8))"
                 try {
-                    # Remove read-only attributes from all items
-                    Get-ChildItem -Path $worktreePath -Recurse -Force | ForEach-Object {
-                        if ($_.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
-                            $_.Attributes = $_.Attributes -bxor [System.IO.FileAttributes]::ReadOnly
-                        }
-                    }
-
-                    # Retry removal
-                    Remove-Item -Path $worktreePath -Recurse -Force -ErrorAction Stop
-                    Write-Host "Worktree directory deleted successfully!" -ForegroundColor Green
+                    Rename-Item -LiteralPath $worktreePath -NewName $tombstoneLeaf -ErrorAction Stop
+                    $tombstonePath = Join-Path $parentPath $tombstoneLeaf
                 }
                 catch {
-                    Write-Error "Failed to remove worktree directory: $_"
-                    Write-Host "You may need to manually delete: $worktreePath" -ForegroundColor Yellow
-                    return
+                    Write-Verbose "Rename failed: $_"
+                    Write-Host "`nThe worktree folder is in use. Nothing was changed." -ForegroundColor Red
+                    $candidates = @(Get-WorktreeLockCandidates -Path $worktreePath)
+                    if ($candidates.Count -gt 0) {
+                        Write-Host "Processes referencing the folder:" -ForegroundColor Yellow
+                        foreach ($candidate in $candidates) {
+                            Write-Host "  $($candidate.Name) (PID $($candidate.ProcessId))" -ForegroundColor White
+                        }
+                    }
+                    Write-Host "A process that only has the folder as its working directory (for example another terminal tab) is not detected. Check open terminals and editors." -ForegroundColor DarkGray
+                    Write-Host "[R]etry / [C]ancel: " -NoNewline -ForegroundColor Yellow
+                    $answer = Read-Host
+                    if ($answer -ne 'r' -and $answer -ne 'R') {
+                        Write-Host "Cancelled" -ForegroundColor Yellow
+                        return
+                    }
                 }
             }
+
+            Write-Host "`nCleaning up Git metadata..." -ForegroundColor Cyan
+            $output = git -C $mainPath worktree prune 2>&1
+            $pruned = ($LASTEXITCODE -eq 0)
+            if (-not $pruned) {
+                Write-Warning "Git worktree prune reported an issue: $output"
+                Write-Host "The entry will show as prunable; remove it again to clear it." -ForegroundColor Yellow
+            }
+
+            Write-Host "Removing worktree directory..." -ForegroundColor Cyan
+            if (-not (Remove-WorktreeTombstone -Path $tombstonePath)) {
+                Write-Warning "Could not delete '$tombstonePath'. It is no longer a worktree and can be deleted later."
+                return
+            }
+
+            if ($pruned) {
+                Write-Host "Worktree removed successfully!" -ForegroundColor Green
+            }
         }
+        else {
+            Write-Host "`nCleaning up Git metadata..." -ForegroundColor Cyan
+            $output = git -C $mainPath worktree prune 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Git worktree prune reported an issue: $output"
+                Write-Host "The entry will show as prunable; remove it again to clear it." -ForegroundColor Yellow
+            }
 
-        # Now prune the worktree from Git's metadata
-        Write-Host "Cleaning up Git metadata..." -ForegroundColor Cyan
-        $output = git worktree prune 2>&1
-        $gitExitCode = $LASTEXITCODE
+            $tombstoneLeaf = "$leafName.removing-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+            try {
+                Rename-Item -LiteralPath $worktreePath -NewName $tombstoneLeaf -ErrorAction Stop
+                $remainingPath = Join-Path $parentPath $tombstoneLeaf
+            }
+            catch {
+                Write-Verbose "Rename failed: $_"
+                Write-Warning "Could not rename '$worktreePath' because it is in use. It is a locked leftover and can be deleted later."
+                return
+            }
 
-        if ($gitExitCode -ne 0) {
-            Write-Warning "Git worktree prune reported an issue: $output"
-            Write-Host "However, the directory has been removed." -ForegroundColor Yellow
-        } else {
-            Write-Host "Worktree removed successfully!" -ForegroundColor Green
+            Write-Host "Removing leftover directory..." -ForegroundColor Cyan
+            if (-not (Remove-WorktreeTombstone -Path $remainingPath)) {
+                Write-Warning "Could not delete '$remainingPath'. It is a locked leftover and can be deleted later."
+                return
+            }
+
+            Write-Host "Leftover folder removed successfully!" -ForegroundColor Green
         }
     }
     catch {
