@@ -31,6 +31,23 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 - `$env:CLAUDE_CODE_GIT_BASH_PATH`: Used by Claude Code for Git operations
 - Path additions for Oh My Posh and other tools
 
+## New machine setup
+
+`setup.ps1` bootstraps a new Windows machine. It runs under Windows PowerShell 5.1 (no pwsh yet), so keep it ASCII-only and free of pwsh-only syntax.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+Steps, in order. Each runs only when its done-check fails; a failed step is reported with a `Retry:` line and the rest still run:
+- `Install-PowerShell`: PowerShell 7 through winget
+- `Install-Git`: Git for Windows through winget
+- `Install-Claude`: Claude Code, by running `Scripts\claude-install.ps1` in pwsh 7
+
+`-List` prints each step as `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done. `-WhatIf` prints what would run.
+
+To add a step, call `Add-Step -Name -Description -Test {done-check} -Action {install}` before the runner in `setup.ps1`. Scriptblocks can call the helpers (`Invoke-Winget`, `Test-FileUnder`, `Get-PwshPath`).
+
 ## Machine-local configuration
 
 `Profile.Common.ps1` dot-sources `~/.config/env.local.ps1` when it exists, after the profile's own functions and aliases are defined, so the file can call them and override defaults. It lives outside the repo and holds anything specific to one machine or employer. Hooks it can set:
