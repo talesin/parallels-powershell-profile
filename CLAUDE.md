@@ -33,20 +33,17 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 
 ## New machine setup
 
-`setup.ps1` bootstraps a new Windows machine. It runs under Windows PowerShell 5.1 (no pwsh yet), so keep it ASCII-only and free of pwsh-only syntax.
+`setup.ps1` sets up a new Windows machine. It runs from a local folder (`powershell -ExecutionPolicy Bypass -File .\setup.ps1`) or from GitHub as a downloaded string (`irm <raw url> | iex`, or `& ([scriptblock]::Create((irm <raw url>))) -Param ...`). Windows PowerShell 5.1 parses the file, so keep it ASCII-only and free of pwsh-only syntax.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-```
+Two phases:
+- **Bootstrap** runs in the starting host, usually 5.1: `Install-PowerShell` and `Install-Git` through winget. Then, when started from GitHub (`$PSScriptRoot` empty), it clones the repo to `-Destination` (default `Documents\PowerShell`). It reuses an existing clone there and does not pull it.
+- **Main** runs in pwsh 7: `Install-Claude` (runs `Scripts\claude-install.ps1`). Unless the bootstrap is already running in pwsh 7 from a file in the repo, it starts `pwsh -File <repo>\setup.ps1 -SkipBootstrap` and passes on `-Step` and `-WhatIf`.
 
-Steps, in order. Each runs only when its done-check fails; a failed step is reported with a `Retry:` line and the rest still run:
-- `Install-PowerShell`: PowerShell 7 through winget
-- `Install-Git`: Git for Windows through winget
-- `Install-Claude`: Claude Code, by running `Scripts\claude-install.ps1` in pwsh 7
+Each step runs only when its done-check fails. A failed step is reported with a `Retry:` line and the rest still run. `-List` prints each step's phase and whether it is `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done; pending bootstrap steps always run. `-WhatIf` prints what would run.
 
-`-List` prints each step as `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done. `-WhatIf` prints what would run.
+To add a step, call `Add-Step -Name -Phase Main -Description -Test {done-check} -Action {install}` before the runner in `setup.ps1`. Use `-Phase Bootstrap` only for something the main phase or the clone needs. Scriptblocks can call the helpers (`Invoke-Winget`, `Test-FileUnder`, `Get-PwshPath`, `Get-GitPath`) and use `$script:RepoRoot`.
 
-To add a step, call `Add-Step -Name -Description -Test {done-check} -Action {install}` before the runner in `setup.ps1`. Scriptblocks can call the helpers (`Invoke-Winget`, `Test-FileUnder`, `Get-PwshPath`).
+When run from a string, the script never calls `exit`, because that would close the user's window. It sets `$LASTEXITCODE` instead.
 
 ## Machine-local configuration
 
