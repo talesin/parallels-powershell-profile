@@ -39,8 +39,22 @@ then exit.
 
 .PARAMETER Destination
 Where to clone the repository when the script runs from GitHub. Defaults to the
-PowerShell 7 profile folder, Documents\PowerShell. An existing clone there is
-used as it is. Ignored when the script runs from a local copy.
+PowerShell 7 profile folder, Documents\PowerShell. Ignored when the script runs
+from a local copy.
+
+An existing clone there is used as it is. A folder that holds files but is not a
+clone becomes a clone in place: files the repository does not track stay, and
+files the repository replaces are copied first to a backup folder named
+<Destination>.backup-<timestamp>. An empty or absent folder is cloned.
+
+When the default Destination is on the Mac host, as Parallels' Shared Profile
+makes it, and holds no clone yet, the script asks whether to install there or on
+the VM. A Destination passed by hand is used without the question.
+
+.PARAMETER Location
+Answers the host-or-VM question without a prompt. Host installs in the folder on
+the Mac host. VM points the current user's Documents folder at the VM disk and
+installs there. Used only when the default Destination is on the Mac host.
 
 .PARAMETER RepositoryUrl
 The repository to clone when the script runs from GitHub.
@@ -75,6 +89,8 @@ param(
 
     [string]$Destination = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell'),
 
+    [ValidateSet('Host', 'VM')][string]$Location,
+
     [string]$RepositoryUrl = 'https://github.com/talesin/parallels-powershell-profile.git',
 
     [string]$Branch,
@@ -87,6 +103,8 @@ $ErrorActionPreference = 'Stop'
 # pwsh -File passes "-Step a,b" as one string, so split on commas.
 $Step = @($Step | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
+# Functions cannot see the script's $PSBoundParameters, so the answer is kept here.
+$script:DestinationGiven = $PSBoundParameters.ContainsKey('Destination')
 # Empty when the script runs from a downloaded string rather than a file.
 $script:RepoRoot = $PSScriptRoot
 $script:Cmdlet = $PSCmdlet
@@ -219,31 +237,194 @@ function Invoke-Phase {
     }
 }
 
+function Invoke-Git {
+    param([Parameter(Mandatory)][string]$Git, [Parameter(Mandatory)][string[]]$GitArgs)
+    & $Git @GitArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($GitArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Convert-FolderToClone {
+    # Turns a folder that already holds files into a clone, in place. Files the
+    # repository does not track stay where they are. A file the repository
+    # replaces is copied to a backup folder beside $Destination first.
+    param([Parameter(Mandatory)][string]$Git, [Parameter(Mandatory)][string]$Destination)
+    $gitDir = Join-Path $Destination '.git'
+    Write-Host "Repository: $Destination has files, so it becomes a clone in place"
+    try {
+        Invoke-Git $Git @('-C', $Destination, 'init', '--quiet')
+        Invoke-Git $Git @('-C', $Destination, 'remote', 'add', 'origin', $RepositoryUrl)
+        Invoke-Git $Git @('-C', $Destination, 'fetch', 'origin')
+
+        $branchName = $Branch
+        if (-not $branchName) {
+            Invoke-Git $Git @('-C', $Destination, 'remote', 'set-head', 'origin', '--auto')
+            $head = & $Git -C $Destination symbolic-ref --short refs/remotes/origin/HEAD
+            if ($LASTEXITCODE -ne 0) { throw 'The default branch of the repository could not be found.' }
+            $branchName = "$head" -replace '^origin/', ''
+        }
+
+        $tracked = @(& $Git -C $Destination -c core.quotepath=false ls-tree -r --name-only "origin/$branchName")
+        if ($LASTEXITCODE -ne 0) { throw "Branch $branchName was not found in $RepositoryUrl." }
+
+        $replaced = @($tracked | Where-Object { Test-Path -LiteralPath (Join-Path $Destination $_) -PathType Leaf })
+        if ($replaced.Count -gt 0) {
+            $backup = "$Destination.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+            foreach ($file in $replaced) {
+                $target = Join-Path $backup $file
+                New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                Copy-Item -LiteralPath (Join-Path $Destination $file) -Destination $target
+            }
+            Write-Host "Repository: copied $($replaced.Count) file(s) that the repository replaces to $backup"
+        }
+
+        Invoke-Git $Git @('-C', $Destination, 'checkout', '--force', '-B', $branchName, '--track', "origin/$branchName")
+    }
+    catch {
+        # A half-made .git folder would pass for a clone on the next run.
+        if (Test-Path -LiteralPath $gitDir) { Remove-Item -LiteralPath $gitDir -Recurse -Force }
+        throw
+    }
+}
+
 function Get-Repository {
     # Returns the clone's path, or $null when -WhatIf skips the clone.
+    param([Parameter(Mandatory)][string]$Destination)
     if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
         Write-Host "Repository: using the clone in $Destination"
         return $Destination
-    }
-    if ((Test-Path -LiteralPath $Destination) -and
-        @(Get-ChildItem -LiteralPath $Destination -Force).Count -gt 0) {
-        throw "$Destination exists and is not a git clone. Pass -Destination with a new or empty folder."
     }
     $git = Get-GitPath
     if (-not $git) {
         throw 'git not found, so the repository cannot be cloned. Fix Install-Git, then retry.'
     }
-    if (-not $script:Cmdlet.ShouldProcess($Destination, "Clone $RepositoryUrl")) { return $null }
 
+    $hasFiles = (Test-Path -LiteralPath $Destination) -and
+        @(Get-ChildItem -LiteralPath $Destination -Force).Count -gt 0
+    if ($hasFiles) {
+        if (-not $script:Cmdlet.ShouldProcess($Destination, "Turn into a clone of $RepositoryUrl")) { return $null }
+        Convert-FolderToClone -Git $git -Destination $Destination
+        return $Destination
+    }
+
+    if (-not $script:Cmdlet.ShouldProcess($Destination, "Clone $RepositoryUrl")) { return $null }
     $cloneArgs = @('clone')
     if ($Branch) { $cloneArgs += @('--branch', $Branch) }
     $cloneArgs += @($RepositoryUrl, $Destination)
     Write-Host "Repository: cloning $RepositoryUrl to $Destination"
-    & $git @cloneArgs | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        throw "git clone failed with exit code $LASTEXITCODE"
-    }
+    Invoke-Git $git $cloneArgs
     return $Destination
+}
+
+function Test-PathOnHost {
+    # True when the path is on the Mac host: a UNC path, Parallels' C:\Mac mapping,
+    # a network drive, or a reparse point that leads to a UNC path.
+    param([string]$Path)
+    if ([string]::IsNullOrEmpty($Path)) { return $false }
+    if ($Path.StartsWith('\\')) { return $true }
+    if ($Path -match '^[A-Za-z]:\\Mac(\\|$)') { return $true }
+
+    if ($Path -match '^[A-Za-z]:') {
+        try {
+            $drive = New-Object System.IO.DriveInfo($Path.Substring(0, 1))
+            if ($drive.DriveType -eq [System.IO.DriveType]::Network) { return $true }
+        }
+        catch { }
+    }
+
+    try {
+        $current = $Path
+        while ($current) {
+            if (Test-Path -LiteralPath $current) {
+                $item = Get-Item -LiteralPath $current -Force
+                if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                    foreach ($target in @($item.Target)) {
+                        if ("$target".StartsWith('\\')) { return $true }
+                    }
+                }
+            }
+            $parent = Split-Path -Parent $current
+            if (-not $parent -or $parent -eq $current) { break }
+            $current = $parent
+        }
+    }
+    catch { }
+    return $false
+}
+
+function Set-LocalDocumentsFolder {
+    # Points the current user's Documents known folder at the VM disk and returns
+    # that folder's path.
+    $folder = Join-Path $env:USERPROFILE 'Documents'
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+    $value = '%USERPROFILE%\Documents'
+    Set-ItemProperty -Path $key -Name 'Personal' -Value $value -Type ExpandString
+
+    $documentsGuid = '{F42EE2D3-909F-4907-8871-4C22FC0BF756}'
+    if ($null -ne (Get-Item -Path $key).GetValue($documentsGuid)) {
+        Set-ItemProperty -Path $key -Name $documentsGuid -Value $value -Type ExpandString
+    }
+
+    if (-not (Test-Path -LiteralPath $folder)) {
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    }
+    return $folder
+}
+
+function Resolve-Destination {
+    # Returns the folder to clone into, or $null when -WhatIf declines the change
+    # that choosing the VM needs.
+    param([Parameter(Mandatory)][string]$Destination)
+    if ($script:DestinationGiven) { return $Destination }
+    if (-not (Test-PathOnHost $Destination)) { return $Destination }
+    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
+        Write-Host "Repository: $Destination is on the Mac host and shared with other VMs"
+        return $Destination
+    }
+
+    $where = $Location
+    if (-not $where) {
+        if ($WhatIfPreference) {
+            Write-Host 'What if: would ask whether to install on the Mac host or on this VM.'
+            return $Destination
+        }
+        $local = Join-Path $env:USERPROFILE 'Documents'
+        Write-Host "The PowerShell profile folder, $Destination, is on the Mac host."
+        Write-Host "Parallels shares the Mac's Documents folder with Windows."
+        Write-Host ''
+        Write-Host 'Host: one clone on the Mac, shared by every VM that maps this folder.'
+        Write-Host '  Git and script loading run over the Parallels share.'
+        Write-Host '  If PowerShell refuses to load the profile, set the execution policy to Bypass.'
+        Write-Host '  If git reports dubious ownership, run the command it prints.'
+        Write-Host '  Settings for one VM go in ~\.config\env.local.ps1, which stays on the VM.'
+        Write-Host ''
+        Write-Host "VM: point this user's Documents folder back at $local and clone there."
+        Write-Host "  Files in the Mac's Documents folder no longer show in Windows Documents."
+        Write-Host '  Parallels can restore the mapping at sign-in. To keep the change, untick'
+        Write-Host '  Documents under Options > Sharing > Shared Profile in the VM configuration.'
+        Write-Host ''
+        $choices = [System.Management.Automation.Host.ChoiceDescription[]]@(
+            (New-Object System.Management.Automation.Host.ChoiceDescription('&Host', 'Install on the Mac host')),
+            (New-Object System.Management.Automation.Host.ChoiceDescription('&VM', 'Install on this VM'))
+        )
+        $answer = $null
+        try {
+            $answer = $Host.UI.PromptForChoice('Install location', 'Where should the profile folder live?', $choices, 0)
+        }
+        catch { }
+        if ($null -eq $answer) {
+            throw "$Destination is on the Mac host. Pass -Location Host or -Location VM."
+        }
+        $where = if ($answer -eq 0) { 'Host' } else { 'VM' }
+    }
+
+    if ($where -eq 'Host') { return $Destination }
+
+    if (-not $script:Cmdlet.ShouldProcess('Documents folder', "Point at $env:USERPROFILE\Documents")) { return $null }
+    $folder = Set-LocalDocumentsFolder
+    Write-Host "Repository: Documents now points at $folder. Sign out and in so other apps see it."
+    return (Join-Path $folder 'PowerShell')
 }
 
 function Invoke-MainPhaseInPwsh {
@@ -259,7 +440,9 @@ function Invoke-MainPhaseInPwsh {
 
     $root = $script:RepoRoot
     if (-not $root) {
-        $root = Get-Repository
+        $target = Resolve-Destination -Destination $Destination
+        $root = $null
+        if ($target) { $root = Get-Repository -Destination $target }
         if (-not $root) {
             Write-Host 'What if: the main phase would continue in PowerShell 7 from the clone.'
             return

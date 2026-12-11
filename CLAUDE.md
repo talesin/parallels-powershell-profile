@@ -36,8 +36,10 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 `setup.ps1` sets up a new Windows machine. It runs from a local folder (`powershell -ExecutionPolicy Bypass -File .\setup.ps1`) or from GitHub as a downloaded string (`irm <raw url> | iex`, or `& ([scriptblock]::Create((irm <raw url>))) -Param ...`). Windows PowerShell 5.1 parses the file, so keep it ASCII-only and free of pwsh-only syntax.
 
 Two phases:
-- **Bootstrap** runs in the starting host, usually 5.1: `Install-PowerShell` and `Install-Git` through winget. Then, when started from GitHub (`$PSScriptRoot` empty), it clones the repo to `-Destination` (default `Documents\PowerShell`). It reuses an existing clone there and does not pull it.
+- **Bootstrap** runs in the starting host, usually 5.1: `Install-PowerShell` and `Install-Git` through winget. Then, when started from GitHub (`$PSScriptRoot` empty), it clones the repo to `-Destination` (default `Documents\PowerShell`). An existing clone there is reused and not pulled. A non-empty folder that is not a clone becomes one in place (`Convert-FolderToClone`: `git init`, fetch, copy files the repo replaces to `<dest>.backup-<timestamp>`, forced checkout; the `.git` folder is removed on failure). An empty or absent folder is cloned. `Get-Repository` takes the destination as a parameter, because `$script:` assignments are not visible to functions when the script runs as a string.
 - **Main** runs in pwsh 7: `Install-Claude` (runs `Scripts\claude-install.ps1`). Unless the bootstrap is already running in pwsh 7 from a file in the repo, it starts `pwsh -File <repo>\setup.ps1 -SkipBootstrap` and passes on `-Step` and `-WhatIf`.
+
+When `-Destination` is not passed and the default is on the Mac host (`Test-PathOnHost`: UNC, `C:\Mac`, network drive, or reparse point to UNC) with no clone yet, `Resolve-Destination` asks Host or VM, or takes `-Location Host|VM`. Host keeps the shared path. VM runs `Set-LocalDocumentsFolder` (Documents known folder in `User Shell Folders` set to `%USERPROFILE%\Documents`) and clones into `<that>\PowerShell`.
 
 Each step runs only when its done-check fails. A failed step is reported with a `Retry:` line and the rest still run. `-List` prints each step's phase and whether it is `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done; pending bootstrap steps always run. `-WhatIf` prints what would run.
 
@@ -47,7 +49,7 @@ When run from a string, the script never calls `exit`, because that would close 
 
 ## Machine-local configuration
 
-`Profile.Common.ps1` dot-sources `~/.config/env.local.ps1` when it exists, after the profile's own functions and aliases are defined, so the file can call them and override defaults. It lives outside the repo and holds anything specific to one machine or employer. Hooks it can set:
+`Profile.Common.ps1` dot-sources `~/.config/env.local.ps1` when it exists, after the profile's own functions and aliases are defined, so the file can call them and override defaults. It lives outside the repo and holds anything specific to one machine or employer. `$HOME` is on the VM disk, so this file is where per-VM settings go when the repo is a shared clone on the Mac host. Hooks it can set:
 
 - `$env:REPOSITORIES`: base directory that `cdgit` and `Get-GitLocations` scan for repositories and worktrees
 - `$env:GIT_EXTRA_LOCATIONS`: semicolon-separated extra repository paths outside that base directory

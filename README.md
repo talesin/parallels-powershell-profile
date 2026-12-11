@@ -12,7 +12,7 @@ A PowerShell profile for Windows: shared profile scripts, helper functions, alia
 
 `setup.ps1` runs in two phases:
 
-1. **Bootstrap.** Runs in the PowerShell that started it, usually Windows PowerShell 5.1. It installs PowerShell 7 and Git for Windows, and clones this repository if you ran the script from GitHub.
+1. **Bootstrap.** Runs in the PowerShell that started it, usually Windows PowerShell 5.1. It installs PowerShell 7 and Git for Windows, and clones this repository when the script runs from GitHub.
 2. **Main.** Runs in PowerShell 7. The bootstrap starts `setup.ps1` from the repository in `pwsh` and waits for it. Every other install runs here.
 
 Start it in either of two ways.
@@ -25,7 +25,13 @@ On a machine with nothing on it yet, run this in Windows PowerShell:
 irm https://raw.githubusercontent.com/talesin/parallels-powershell-profile/main/setup.ps1 | iex
 ```
 
-The bootstrap clones the repository into the PowerShell 7 profile folder, `Documents\PowerShell`, and the main phase runs from that clone. If the folder already holds a clone, the script uses it as it is. To pass options, such as a different folder, use this form:
+The bootstrap puts the repository in the PowerShell 7 profile folder, `Documents\PowerShell`, and the main phase runs from there. What happens depends on the folder:
+
+- A folder that already holds a clone is used as it is.
+- A folder that holds other files becomes a clone in place. Files the repository does not track stay. Files the repository replaces are copied first to `Documents\PowerShell.backup-<timestamp>`.
+- An empty or absent folder is cloned.
+
+To pass options, such as a different folder, use this form:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/talesin/parallels-powershell-profile/main/setup.ps1))) -Destination C:\src\profile
@@ -34,6 +40,19 @@ The bootstrap clones the repository into the PowerShell 7 profile folder, `Docum
 `-Branch <name>` clones a branch other than the default.
 
 The repository must be public for this to work; `irm` sends no credentials.
+
+#### Parallels and the Mac host
+
+Parallels' Shared Profile feature maps the Windows Documents folder to the Mac's Documents folder by default. Then `Documents\PowerShell` is on the Mac, for example `C:\Mac\Home\Documents\PowerShell`, and every VM that maps Documents shares it.
+
+When the default folder is on the Mac host and holds no clone yet, the script asks where to install:
+
+- **Host.** One clone lives on the Mac and every VM that maps the folder shares it. Git and script loading run over the Parallels share. If PowerShell refuses to load the profile, set the execution policy to `Bypass`. If git reports dubious ownership, run the command it prints.
+- **VM.** The script points the current user's Documents folder at `%USERPROFILE%\Documents` on the VM disk and clones there. Files in the Mac's Documents folder no longer show in Windows Documents. Other apps see the change after the user signs out and in. Parallels can restore the mapping at sign-in. To keep the change, untick Documents under Options > Sharing > Shared Profile in the VM configuration.
+
+`-Location Host` or `-Location VM` answers the question up front. A folder passed with `-Destination` is used without the question.
+
+With a shared clone on the Mac host, settings for one VM go in `~\.config\env.local.ps1` on that VM. The profile loads that file from `$HOME`, which stays on the VM disk. `Modules` and `Help` in the folder are shared by all the VMs.
 
 ### From a local folder
 
@@ -79,7 +98,7 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 
 Windows PowerShell 5.1 and PowerShell 7 keep separate policies. Run the command once in each.
 
-`RemoteSigned` can still refuse a script on a network location, such as a Parallels shared folder under `C:\Mac`. There, use `Bypass` in place of `RemoteSigned`.
+`RemoteSigned` can still refuse a script on a network location, such as the Mac host's folders under `C:\Mac`. There, use `Bypass` in place of `RemoteSigned`.
 
 To allow scripts in one window only:
 
