@@ -45,6 +45,7 @@ Steps, in order:
   Install-Scoop         main       Scoop through its installer from get.scoop.sh; upgrades
   Install-Dotenv        main       ps-dotenv through Scoop, from the insomnia bucket; upgrades
   Install-Python        main       Python Install Manager through winget, then the default Python; upgrades
+  Install-GitHubCli     main       GitHub CLI (gh) through winget; upgrades
 
 .PARAMETER Step
 Run only the named main steps, and run their install action even when their
@@ -521,6 +522,14 @@ Add-Step -Name 'Install-Python' -Phase Main -Description 'Python (winget Python.
     Install-WingetPackage 'Python.PythonInstallManager'
     Invoke-PyManager @('install', '--yes', 'default')
     if (-not (Test-PythonInstalled)) { throw 'pymanager install finished, but no Python runtime was found.' }
+}
+
+Add-Step -Name 'Install-GitHubCli' -Phase Main -Description 'GitHub CLI (winget GitHub.cli)' -Test {
+    [bool](Get-CommandPath @((Join-Base $env:ProgramFiles 'GitHub CLI\gh.exe')) 'gh')
+} -Action {
+    Install-WingetPackage 'GitHub.cli'
+} -Update {
+    Install-WingetPackage 'GitHub.cli'
 }
 
 # Steps for one machine. The file lives on the VM, outside the repository, and
