@@ -44,6 +44,7 @@ Steps, in order:
   Install-ZellijConfig  main       zellij\Install-ZellijConfig.ps1
   Install-Scoop         main       Scoop through its installer from get.scoop.sh; upgrades
   Install-Dotenv        main       ps-dotenv through Scoop, from the insomnia bucket; upgrades
+  Install-Python        main       Python Install Manager through winget, then the default Python; upgrades
 
 .PARAMETER Step
 Run only the named main steps, and run their install action even when their
@@ -278,6 +279,31 @@ function Get-ZellijTerminalPath {
     ) 'zellij-terminal'
 }
 
+function Get-PyManagerPath {
+    Get-CommandPath @((Join-Base $env:LOCALAPPDATA 'Microsoft\WindowsApps\pymanager.exe')) 'pymanager'
+}
+
+function Invoke-PyManager {
+    param([Parameter(Mandatory)][string[]]$PyArgs)
+    $pymanager = Get-PyManagerPath
+    if (-not $pymanager) { throw 'pymanager not found. Fix Install-Python, then retry.' }
+    & $pymanager @PyArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "pymanager $($PyArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Test-PythonInstalled {
+    # The install manager alone is not enough: python.exe in WindowsApps is its
+    # alias, which exists before any runtime is installed.
+    $pymanager = Get-PyManagerPath
+    if (-not $pymanager) { return $false }
+    # Collected before the first line is taken: Select-Object -First 1 in the
+    # same pipeline stops pymanager before it sets $LASTEXITCODE.
+    $out = @(& $pymanager list --one -f=exe 2>$null)
+    return ($LASTEXITCODE -eq 0 -and $out.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($out[0]))
+}
+
 function Test-FontInstalled {
     # True when a font whose name starts with $Family is registered for this user
     # or for the machine.
@@ -484,6 +510,17 @@ Add-Step -Name 'Install-Dotenv' -Phase Main -Description "ps-dotenv (scoop insta
     Invoke-Scoop @('install', "$script:DotenvBucket/ps-dotenv")
     # scoop can exit with 0 after a failed install.
     if (-not (Test-DotenvInstalled)) { throw 'scoop install finished, but ps-dotenv was not found.' }
+}
+
+Add-Step -Name 'Install-Python' -Phase Main -Description 'Python (winget Python.PythonInstallManager, then pymanager install default)' -Test {
+    Test-PythonInstalled
+} -Update {
+    Install-WingetPackage 'Python.PythonInstallManager'
+    Invoke-PyManager @('install', '--yes', '--update')
+} -Action {
+    Install-WingetPackage 'Python.PythonInstallManager'
+    Invoke-PyManager @('install', '--yes', 'default')
+    if (-not (Test-PythonInstalled)) { throw 'pymanager install finished, but no Python runtime was found.' }
 }
 
 # Steps for one machine. The file lives on the VM, outside the repository, and

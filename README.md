@@ -83,6 +83,7 @@ The script runs these steps in order. A step that is not done is installed. A st
 | `Install-ZellijConfig` | main      | The Zellij config, through `zellij\Install-ZellijConfig.ps1`               | no                   |
 | `Install-Scoop`        | main      | Scoop, through its installer from `get.scoop.sh`                           | yes, `scoop update`  |
 | `Install-Dotenv`       | main      | ps-dotenv, through Scoop from the `insomnia` bucket                        | yes                  |
+| `Install-Python`       | main      | The Python Install Manager, through winget, then the default Python        | yes                  |
 
 A failed step prints a `Retry:` command and the other steps still run. When the script ends, open a new `pwsh` window so `PATH` picks up the installed tools.
 

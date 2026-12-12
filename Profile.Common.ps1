@@ -51,7 +51,7 @@ $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
   }
 }
 
-# --- ps-dotenv module path (needed for deferred Read-Dotenv) ---
+# --- ps-dotenv module path (the deferred block below imports it by path) ---
 # Strip Scoop's junction-based modules dir — SSH sessions can't traverse junctions
 $env:PSModulePath = ($env:PSModulePath -split ";" | Where-Object { $_ -ne "$env:USERPROFILE\scoop\modules" }) -join ";"
 
@@ -153,10 +153,9 @@ $global:__profileDeferredQueue.Enqueue({
       $dotenvRoot = (Get-Item (scoop prefix ps-dotenv) -ErrorAction Stop).Target
       if (-not $dotenvRoot) { $dotenvRoot = scoop prefix ps-dotenv }
       if (Test-Path $dotenvRoot) {
-        if ($env:PSModulePath -split ';' -notcontains $dotenvRoot) {
-          $env:PSModulePath = "$env:PSModulePath;$dotenvRoot"
-        }
-        Import-Module Dotenv -Global -ErrorAction Stop
+        # Import by manifest path: the version folder is not named Dotenv,
+        # so a PSModulePath entry cannot find the module by name.
+        Import-Module (Join-Path $dotenvRoot 'Dotenv.psd1') -Global -ErrorAction Stop
 
         $global:__dotenvState = @{ Dir = $null; Vars = @{} }
 
