@@ -1,0 +1,12 @@
+" Shared by Vim and Neovim. setup.ps1 (Install-VimConfig) writes ~\.vimrc and
+" %LOCALAPPDATA%\nvim\init.vim, which source this file.
+syntax on
+set number
+set expandtab
+set tabstop=2
+set mouse=a
+
+" Settings for one machine live outside the repository.
+if filereadable(expand('~/.vimrc.local'))
+  source ~/.vimrc.local
+endif

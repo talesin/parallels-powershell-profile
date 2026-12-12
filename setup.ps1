@@ -14,9 +14,16 @@ The main phase always runs in PowerShell 7. Unless the bootstrap phase is
 already running in pwsh 7 from the repository, it starts setup.ps1 from the
 repository in pwsh 7 and waits for it.
 
-Each install is a named step with a done-check. A step runs only when its
-done-check fails. A failed step is reported and the remaining steps still run.
-Safe to run repeatedly. Needs no administrator rights beyond what winget asks for.
+Each install is a named step with a done-check. A step whose done-check fails
+is installed. A step whose done-check passes is upgraded when it has an upgrade
+action, and skipped otherwise. A failed step is reported and the remaining steps
+still run. Safe to run repeatedly. Needs no administrator rights beyond what
+winget asks for.
+
+Nothing for one machine is written to the repository, which several VMs can
+share. Steps write under the user's home folder on the VM. When
+~\.config\setup.local.ps1 exists it is dot-sourced after the steps below are
+registered, so one machine can add its own steps with Add-Step.
 
 The script works from a local folder:
   powershell -ExecutionPolicy Bypass -File .\setup.ps1
@@ -24,12 +31,22 @@ and straight from GitHub:
   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/talesin/parallels-powershell-profile/main/setup.ps1)))
 
 Steps, in order:
-  Install-PowerShell  bootstrap  PowerShell 7 through winget
-  Install-Git         bootstrap  Git for Windows through winget
-  Install-Claude      main       Claude Code through Scripts\claude-install.ps1
+  Install-PowerShell    bootstrap  PowerShell 7 through winget
+  Install-Git           bootstrap  Git for Windows through winget
+  Install-Claude        main       Claude Code through Scripts\claude-install.ps1; upgrades
+  Install-VSCode        main       Visual Studio Code through winget; upgrades
+  Install-OhMyPosh      main       Oh My Posh through winget; upgrades
+  Install-Fonts         main       Meslo Nerd Font through oh-my-posh
+  Install-TerminalFont  main       Windows Terminal fragment that selects the font
+  Install-Neovim        main       Neovim through winget; upgrades
+  Install-VimConfig     main       ~\.vimrc and nvim init.vim, which source vim\vimrc
+  Install-Zellij        main       Zellij through winget; upgrades
+  Install-ZellijConfig  main       zellij\Install-ZellijConfig.ps1
+  Install-Scoop         main       Scoop through its installer from get.scoop.sh; upgrades
+  Install-Dotenv        main       ps-dotenv through Scoop, from the insomnia bucket; upgrades
 
 .PARAMETER Step
-Run only the named main steps, and run the named steps even when their
+Run only the named main steps, and run their install action even when their
 done-check passes. Bootstrap steps that are pending always run, because the main
 phase needs them. An unknown name is an error that lists the valid names.
 
@@ -137,7 +154,9 @@ function Add-Step {
         [Parameter(Mandatory)][ValidateSet('Bootstrap', 'Main')][string]$Phase,
         [Parameter(Mandatory)][string]$Description,
         [Parameter(Mandatory)][scriptblock]$Test,
-        [Parameter(Mandatory)][scriptblock]$Action
+        [Parameter(Mandatory)][scriptblock]$Action,
+        # Runs in place of Action when Test passes, to upgrade what is installed.
+        [scriptblock]$Update
     )
     $script:Steps.Add([pscustomobject]@{
             Name        = $Name
@@ -145,6 +164,7 @@ function Add-Step {
             Description = $Description
             Test        = $Test
             Action      = $Action
+            Update      = $Update
         })
 }
 
@@ -179,15 +199,149 @@ function Update-SessionPath {
     $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
 }
 
-function Invoke-Winget {
-    param([Parameter(Mandatory)][string[]]$WingetArgs)
+function Install-WingetPackage {
+    # Installs the package, or upgrades it when it is already installed: winget
+    # install does both.
+    param([Parameter(Mandatory)][string]$Id)
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw 'winget not found. Install or update "App Installer" from the Microsoft Store, then retry.'
     }
-    & winget @WingetArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "winget $($WingetArgs -join ' ') failed with exit code $LASTEXITCODE"
+    & winget install --id $Id -e --source winget --accept-package-agreements --accept-source-agreements | Out-Host
+    # 0x8A15002B: installed, with no newer version. 0x8A150061: already installed.
+    if (@(0, -1978335189, -1978335135) -notcontains $LASTEXITCODE) {
+        throw "winget install --id $Id failed with exit code $LASTEXITCODE"
     }
+    Update-SessionPath
+}
+
+function Join-Base {
+    # Join-Path that returns $null for an unset base, as with $env:LOCALAPPDATA off Windows.
+    param([string]$Base, [string]$RelativePath)
+    if ([string]::IsNullOrEmpty($Base)) { return $null }
+    return (Join-Path $Base $RelativePath)
+}
+
+function Get-CommandPath {
+    # The first of the given paths that exists, else the command found on PATH.
+    param([string[]]$Path, [string]$CommandName)
+    foreach ($p in $Path) {
+        if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { return $p }
+    }
+    $cmd = Get-Command $CommandName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+
+function Get-ClaudePath { Get-CommandPath @((Join-Base $HOME '.local\bin\claude.exe')) 'claude' }
+
+function Get-OhMyPoshPath {
+    Get-CommandPath @(
+        (Join-Base $env:LOCALAPPDATA 'Microsoft\WindowsApps\oh-my-posh.exe'),
+        (Join-Base $env:LOCALAPPDATA 'Programs\oh-my-posh\bin\oh-my-posh.exe')
+    ) 'oh-my-posh'
+}
+
+function Get-ScoopRoot {
+    # Scoop installs under $env:SCOOP when it is set, and under ~\scoop otherwise.
+    if ($env:SCOOP) { return $env:SCOOP }
+    $user = [Environment]::GetEnvironmentVariable('SCOOP', 'User')
+    if ($user) { return $user }
+    return (Join-Base $HOME 'scoop')
+}
+
+# The .cmd shim, because it runs under any execution policy.
+function Get-ScoopPath { Get-CommandPath @((Join-Base (Get-ScoopRoot) 'shims\scoop.cmd')) 'scoop' }
+
+function Invoke-Scoop {
+    param([Parameter(Mandatory)][string[]]$ScoopArgs)
+    $scoop = Get-ScoopPath
+    if (-not $scoop) { throw 'scoop not found. Fix Install-Scoop, then retry.' }
+    & $scoop @ScoopArgs | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "scoop $($ScoopArgs -join ' ') failed with exit code $LASTEXITCODE"
+    }
+}
+
+# The Scoop bucket that holds ps-dotenv, and the name it is added under.
+$script:DotenvBucket = 'insomnia'
+$script:DotenvBucketUrl = 'https://github.com/insomnimus/scoop-bucket'
+
+function Test-DotenvInstalled {
+    $root = Get-ScoopRoot
+    return [bool]($root -and (Test-Path -LiteralPath (Join-Path $root 'apps\ps-dotenv\current')))
+}
+
+function Get-ZellijTerminalPath {
+    Get-CommandPath @(
+        (Join-Base $env:LOCALAPPDATA 'Zellij\zellij-terminal.exe'),
+        (Join-Base $env:ProgramFiles 'Zellij\zellij-terminal.exe')
+    ) 'zellij-terminal'
+}
+
+function Test-FontInstalled {
+    # True when a font whose name starts with $Family is registered for this user
+    # or for the machine.
+    param([Parameter(Mandatory)][string]$Family)
+    foreach ($hive in @('HKCU:', 'HKLM:')) {
+        $key = Get-Item -Path "$hive\Software\Microsoft\Windows NT\CurrentVersion\Fonts" -ErrorAction SilentlyContinue
+        if ($key -and @($key.GetValueNames() | Where-Object { $_.StartsWith($Family) }).Count -gt 0) { return $true }
+    }
+    return $false
+}
+
+function Test-SameContent {
+    param([string]$Path, [string]$Content)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    return ([IO.File]::ReadAllText($Path) -ceq $Content)
+}
+
+function Set-FileContent {
+    # Writes $Content to $Path as UTF-8 without a byte order mark. A file that is
+    # there with other content is copied to <Path>.backup-<timestamp> first.
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Content)
+    if (Test-SameContent $Path $Content) { return }
+    $dir = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $backup = "$Path.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        Copy-Item -LiteralPath $Path -Destination $backup
+        Write-Host "  kept the previous $Path as $backup"
+    }
+    [IO.File]::WriteAllText($Path, $Content, (New-Object System.Text.UTF8Encoding $false))
+    Write-Host "  wrote $Path"
+}
+
+# The font that the Zellij config, the Windows Terminal fragment and the prompt use.
+$script:FontFamily = 'MesloLGS Nerd Font Mono'
+
+function Get-TerminalFragment {
+    # Windows Terminal reads fragments for the current user from this folder.
+    [pscustomobject]@{
+        Path    = Join-Base $env:LOCALAPPDATA 'Microsoft\Windows Terminal\Fragments\powershell-profile\font.json'
+        Content = [IO.File]::ReadAllText((Join-Path $script:RepoRoot 'terminal\font.json'))
+    }
+}
+
+function Get-VimStubs {
+    # The Vim and Neovim start files on this machine. Each sources the shared
+    # vim\vimrc from the repository, so an edit there needs no second setup run.
+    $vimrc = (Join-Path $script:RepoRoot 'vim\vimrc') -replace '\\', '/' -replace "'", "''"
+    $content = "`" Written by setup.ps1 (Install-VimConfig). Settings for this machine go in ~/.vimrc.local.`n" +
+        "execute 'source ' . fnameescape('$vimrc')`n"
+    foreach ($path in @((Join-Base $HOME '.vimrc'), (Join-Base $env:LOCALAPPDATA 'nvim\init.vim'))) {
+        if ($path) { [pscustomobject]@{ Path = $path; Content = $content } }
+    }
+}
+
+function Test-ZellijConfig {
+    $configDir = Join-Path $script:RepoRoot 'zellij'
+    if ([Environment]::GetEnvironmentVariable('ZELLIJ_CONFIG_DIR', 'User') -ne $configDir) { return $false }
+    if (-not (Test-FileUnder $env:APPDATA 'Zellij\data\plugins\zellij-tab-title.wasm')) { return $false }
+    $permissions = Join-Base $env:LOCALAPPDATA 'Zellij\cache\permissions.kdl'
+    if (-not $permissions -or -not (Test-Path -LiteralPath $permissions -PathType Leaf)) { return $false }
+    if (-not [IO.File]::ReadAllText($permissions).Contains('zellij-tab-title.wasm')) { return $false }
+    $programs = [Environment]::GetFolderPath('Programs')
+    return [bool]($programs -and @(Get-ChildItem -LiteralPath $programs -Filter 'Zellij *.lnk' -ErrorAction SilentlyContinue).Count -gt 0)
 }
 
 function Get-RetryCommand {
@@ -202,20 +356,20 @@ function Get-RetryCommand {
 Add-Step -Name 'Install-PowerShell' -Phase Bootstrap -Description 'PowerShell 7 (winget Microsoft.PowerShell)' -Test {
     [bool](Get-PwshPath)
 } -Action {
-    Invoke-Winget -WingetArgs @('install', '--id', 'Microsoft.PowerShell', '-e', '--source', 'winget',
-        '--accept-package-agreements', '--accept-source-agreements')
+    Install-WingetPackage 'Microsoft.PowerShell'
 }
 
 Add-Step -Name 'Install-Git' -Phase Bootstrap -Description 'Git for Windows (winget Git.Git)' -Test {
     Test-FileUnder $env:ProgramFiles 'Git\bin\bash.exe'
 } -Action {
-    Invoke-Winget -WingetArgs @('install', '--id', 'Git.Git', '-e', '--source', 'winget',
-        '--accept-package-agreements', '--accept-source-agreements')
+    Install-WingetPackage 'Git.Git'
 }
 
 Add-Step -Name 'Install-Claude' -Phase Main -Description 'Claude Code (Scripts\claude-install.ps1)' -Test {
-    (Test-FileUnder $HOME '.local\bin\claude.exe') -or
-    [bool](Get-Command claude -ErrorAction SilentlyContinue)
+    [bool](Get-ClaudePath)
+} -Update {
+    & (Get-ClaudePath) update | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "claude update failed with exit code $LASTEXITCODE" }
 } -Action {
     $installer = Join-Path $script:RepoRoot 'Scripts\claude-install.ps1'
     if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
@@ -228,6 +382,117 @@ Add-Step -Name 'Install-Claude' -Phase Main -Description 'Claude Code (Scripts\c
     }
 }
 
+Add-Step -Name 'Install-VSCode' -Phase Main -Description 'Visual Studio Code (winget Microsoft.VisualStudioCode)' -Test {
+    [bool](Get-CommandPath @(
+            (Join-Base $env:LOCALAPPDATA 'Programs\Microsoft VS Code\Code.exe'),
+            (Join-Base $env:ProgramFiles 'Microsoft VS Code\Code.exe')
+        ) 'code')
+} -Action {
+    Install-WingetPackage 'Microsoft.VisualStudioCode'
+} -Update {
+    Install-WingetPackage 'Microsoft.VisualStudioCode'
+}
+
+Add-Step -Name 'Install-OhMyPosh' -Phase Main -Description 'Oh My Posh (winget JanDeDobbeleer.OhMyPosh)' -Test {
+    [bool](Get-OhMyPoshPath)
+} -Action {
+    Install-WingetPackage 'JanDeDobbeleer.OhMyPosh'
+} -Update {
+    Install-WingetPackage 'JanDeDobbeleer.OhMyPosh'
+}
+
+Add-Step -Name 'Install-Fonts' -Phase Main -Description "$script:FontFamily (oh-my-posh font install meslo)" -Test {
+    Test-FontInstalled $script:FontFamily
+} -Action {
+    $omp = Get-OhMyPoshPath
+    if (-not $omp) { throw 'oh-my-posh not found. Fix Install-OhMyPosh, then retry.' }
+    & $omp font install meslo | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "oh-my-posh font install meslo failed with exit code $LASTEXITCODE" }
+}
+
+Add-Step -Name 'Install-TerminalFont' -Phase Main -Description 'Windows Terminal fragment that selects the font (terminal\font.json)' -Test {
+    $fragment = Get-TerminalFragment
+    Test-SameContent $fragment.Path $fragment.Content
+} -Action {
+    $fragment = Get-TerminalFragment
+    Set-FileContent -Path $fragment.Path -Content $fragment.Content
+}
+
+Add-Step -Name 'Install-Neovim' -Phase Main -Description 'Neovim (winget Neovim.Neovim)' -Test {
+    [bool](Get-CommandPath @((Join-Base $env:ProgramFiles 'Neovim\bin\nvim.exe')) 'nvim')
+} -Action {
+    Install-WingetPackage 'Neovim.Neovim'
+} -Update {
+    Install-WingetPackage 'Neovim.Neovim'
+}
+
+Add-Step -Name 'Install-VimConfig' -Phase Main -Description 'Vim and Neovim start files that source vim\vimrc' -Test {
+    @(Get-VimStubs | Where-Object { -not (Test-SameContent $_.Path $_.Content) }).Count -eq 0
+} -Action {
+    foreach ($stub in Get-VimStubs) { Set-FileContent -Path $stub.Path -Content $stub.Content }
+}
+
+Add-Step -Name 'Install-Zellij' -Phase Main -Description 'Zellij (winget Zellij.Zellij)' -Test {
+    [bool](Get-ZellijTerminalPath)
+} -Action {
+    Install-WingetPackage 'Zellij.Zellij'
+} -Update {
+    Install-WingetPackage 'Zellij.Zellij'
+}
+
+Add-Step -Name 'Install-ZellijConfig' -Phase Main -Description 'Zellij config, tab-title plugin and Start menu shortcut (zellij\Install-ZellijConfig.ps1)' -Test {
+    Test-ZellijConfig
+} -Action {
+    $installer = Join-Path $script:RepoRoot 'zellij\Install-ZellijConfig.ps1'
+    # A separate process, because the installer needs pwsh 7.
+    & (Get-PwshPath) -NoProfile -ExecutionPolicy Bypass -File $installer
+    if ($LASTEXITCODE -ne 0) {
+        throw "Install-ZellijConfig.ps1 failed with exit code $LASTEXITCODE"
+    }
+}
+
+Add-Step -Name 'Install-Scoop' -Phase Main -Description 'Scoop (installer from get.scoop.sh)' -Test {
+    [bool](Get-ScoopPath)
+} -Update {
+    Invoke-Scoop @('update')
+} -Action {
+    $installer = Join-Path ([IO.Path]::GetTempPath()) "scoop-install-$PID.ps1"
+    try {
+        Invoke-WebRequest -Uri 'https://get.scoop.sh' -OutFile $installer -UseBasicParsing
+        # A separate process, because the installer calls exit and checks the
+        # execution policy.
+        & (Get-PwshPath) -NoProfile -ExecutionPolicy Bypass -File $installer
+        if ($LASTEXITCODE -ne 0) { throw "The Scoop installer failed with exit code $LASTEXITCODE" }
+    }
+    finally {
+        Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+    }
+    Update-SessionPath
+    if (-not (Get-ScoopPath)) { throw 'The Scoop installer finished, but scoop was not found.' }
+}
+
+Add-Step -Name 'Install-Dotenv' -Phase Main -Description "ps-dotenv (scoop install $script:DotenvBucket/ps-dotenv)" -Test {
+    Test-DotenvInstalled
+} -Update {
+    Invoke-Scoop @('update', 'ps-dotenv')
+} -Action {
+    $bucket = Join-Path (Get-ScoopRoot) "buckets\$script:DotenvBucket"
+    if (-not (Test-Path -LiteralPath $bucket)) {
+        # scoop clones the bucket with git, which Install-Git put on PATH.
+        Invoke-Scoop @('bucket', 'add', $script:DotenvBucket, $script:DotenvBucketUrl)
+    }
+    Invoke-Scoop @('install', "$script:DotenvBucket/ps-dotenv")
+    # scoop can exit with 0 after a failed install.
+    if (-not (Test-DotenvInstalled)) { throw 'scoop install finished, but ps-dotenv was not found.' }
+}
+
+# Steps for one machine. The file lives on the VM, outside the repository, and
+# calls Add-Step.
+$script:LocalSetupPath = Join-Base $HOME '.config\setup.local.ps1'
+if ($script:LocalSetupPath -and (Test-Path -LiteralPath $script:LocalSetupPath -PathType Leaf)) {
+    . $script:LocalSetupPath
+}
+
 function Invoke-Phase {
     param([Parameter(Mandatory)][string]$Phase)
     foreach ($s in $script:Steps) {
@@ -237,16 +502,24 @@ function Invoke-Phase {
         # phase needs them.
         if ($Step -and -not $named -and $Phase -eq 'Main') { continue }
 
+        $action = $s.Action
+        $what = $s.Description
+        $verb = 'running'
         if (-not $named -and (& $s.Test)) {
-            Write-Host "$($s.Name): already installed"
-            continue
+            if (-not $s.Update) {
+                Write-Host "$($s.Name): already done"
+                continue
+            }
+            $action = $s.Update
+            $what = "Upgrade $($s.Description)"
+            $verb = 'installed, checking for an upgrade'
         }
 
-        if (-not (Confirm-Change $s.Name $s.Description)) { continue }
+        if (-not (Confirm-Change $s.Name $what)) { continue }
 
-        Write-Host "$($s.Name): running"
+        Write-Host "$($s.Name): $verb"
         try {
-            & $s.Action
+            & $action
             Write-Host "$($s.Name): done"
         }
         catch {
@@ -556,7 +829,7 @@ function Invoke-Setup {
     if ($List) {
         foreach ($s in $script:Steps) {
             $state = if (& $s.Test) { 'done' } else { 'pending' }
-            Write-Host ('{0,-20} {1,-10} {2,-8} {3}' -f $s.Name, $s.Phase.ToLower(), $state, $s.Description)
+            Write-Host ('{0,-22} {1,-10} {2,-8} {3}' -f $s.Name, $s.Phase.ToLower(), $state, $s.Description)
         }
         return
     }
@@ -608,7 +881,7 @@ function Invoke-Setup {
 
     if (-not $SkipBootstrap -and -not $WhatIfPreference) {
         Write-Host ''
-        Write-Host 'Open a new pwsh window so PATH picks up pwsh, git and claude.'
+        Write-Host 'Open a new pwsh window so PATH picks up the installed tools.'
     }
 }
 

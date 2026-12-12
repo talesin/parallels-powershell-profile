@@ -23,7 +23,7 @@ For relevant documentation and agent guides see `Z:\_references`
 The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.ps1`) now use a shared import system:
 - Both profiles import `Profile.Common.ps1` for all shared configuration
 - **ps-dotenv module**: For .env file support with pre-approved directories
-- **Oh My Posh**: Terminal prompt customization with config at `$HOME\.omp.json`
+- **Oh My Posh**: Terminal prompt customization with the theme in `omp.json`, or `$HOME\.omp.json` when one machine has its own
 - **Git Bash integration**: Via `$env:CLAUDE_CODE_GIT_BASH_PATH`
 
 ### Key Environment Variables
@@ -37,13 +37,15 @@ The profiles (`Microsoft.PowerShell_profile.ps1` and `Microsoft.VSCode_profile.p
 
 Two phases:
 - **Bootstrap** runs in the starting host, usually 5.1: `Install-PowerShell` and `Install-Git` through winget. Then, when started from GitHub (`$PSScriptRoot` empty), it clones the repo to `-Destination` (default `Documents\PowerShell`). An existing clone there is checked against `-RepositoryUrl` (`Get-RepositoryKey` treats the https and ssh addresses as equal; another repo is an error) and fast-forwarded (`Update-Clone`: fetch from `-RepositoryUrl`, `merge --ff-only`; a failed update is reported and the clone is used as it is). A non-empty folder that is not a clone becomes one in place (`Convert-FolderToClone`: `git init`, fetch, copy files the repo replaces to `<dest>.backup-<timestamp>`, forced checkout; the `.git` folder is removed on failure). An empty or absent folder is cloned. `Get-Repository` takes the destination as a parameter, because `$script:` assignments are not visible to functions when the script runs as a string.
-- **Main** runs in pwsh 7: `Install-Claude` (runs `Scripts\claude-install.ps1`). Unless the bootstrap is already running in pwsh 7 from a file in the repo, it starts `pwsh -File <repo>\setup.ps1 -SkipBootstrap` and passes on `-Step` and `-WhatIf`.
+- **Main** runs in pwsh 7: `Install-Claude` (runs `Scripts\claude-install.ps1`), `Install-VSCode`, `Install-OhMyPosh`, `Install-Fonts` (`oh-my-posh font install meslo`), `Install-TerminalFont` (copies `terminal\font.json` to the user's Windows Terminal fragments folder), `Install-Neovim`, `Install-VimConfig` (writes `~\.vimrc` and `%LOCALAPPDATA%\nvim\init.vim`, each a stub that sources `vim\vimrc`), `Install-Zellij`, `Install-ZellijConfig`, `Install-Scoop` (downloads the installer from `get.scoop.sh` and runs it in a separate pwsh) and `Install-Dotenv` (adds the `insomnia` bucket, `https://github.com/insomnimus/scoop-bucket`, then `scoop install insomnia/ps-dotenv`; ps-dotenv is in no standard bucket and not on the PowerShell Gallery). Unless the bootstrap is already running in pwsh 7 from a file in the repo, it starts `pwsh -File <repo>\setup.ps1 -SkipBootstrap` and passes on `-Step` and `-WhatIf`.
 
 When `-Destination` is not passed and the default is on the Mac host (`Test-PathOnHost`: UNC, `C:\Mac`, network drive, or reparse point to UNC) with no clone yet, `Resolve-Destination` asks Host or VM, or takes `-Location Host|VM`. Host keeps the shared path. `Add-SafeDirectory` adds the folder to the user's git `safe.directory` when git reports dubious ownership, taking the entry from git's message. VM runs `Set-LocalDocumentsFolder` (Documents known folder in `User Shell Folders` set to `%USERPROFILE%\Documents`) and clones into `<that>\PowerShell`.
 
-Each step runs only when its done-check fails. A failed step is reported with a `Retry:` line and the rest still run. `-List` prints each step's phase and whether it is `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done; pending bootstrap steps always run. `-WhatIf` prints what would run.
+A step whose done-check fails runs its `-Action`. A step whose done-check passes runs its `-Update` scriptblock when it has one (`claude update`, or `Install-WingetPackage`, which upgrades an installed package) and is skipped otherwise. A failed step is reported with a `Retry:` line and the rest still run. `-List` prints each step's phase and whether it is `done` or `pending`. `-Step <name>[,<name>]` runs the named steps even when done; pending bootstrap steps always run. `-WhatIf` prints what would run.
 
-To add a step, call `Add-Step -Name -Phase Main -Description -Test {done-check} -Action {install}` before the runner in `setup.ps1`. Use `-Phase Bootstrap` only for something the main phase or the clone needs. Scriptblocks can call the helpers (`Invoke-Winget`, `Test-FileUnder`, `Get-PwshPath`, `Get-GitPath`) and use `$script:RepoRoot`.
+To add a step, call `Add-Step -Name -Phase Main -Description -Test {done-check} -Action {install} [-Update {upgrade}]` before the runner in `setup.ps1`. Use `-Phase Bootstrap` only for something the main phase or the clone needs. Scriptblocks can call the helpers (`Install-WingetPackage`, `Get-CommandPath`, `Join-Base`, `Test-FileUnder`, `Test-SameContent`, `Set-FileContent`, `Get-PwshPath`, `Get-GitPath`) and use `$script:RepoRoot`.
+
+Several VMs share one clone, so a step must not write to the repository. Steps write under `$HOME`, `%APPDATA%` or `%LOCALAPPDATA%` on the VM, and a shared file that one machine may need to change loads a local file when it exists (see Machine-local configuration). `setup.ps1` itself dot-sources `~\.config\setup.local.ps1` after its own steps are registered, so one machine can add steps with `Add-Step`.
 
 When run from a string, the script never calls `exit`, because that would close the user's window. It sets `$LASTEXITCODE` instead.
 
@@ -64,9 +66,15 @@ if (Get-Command Add-TabColorRule -ErrorAction SilentlyContinue) {
 }
 ```
 
+Other files for one machine, all outside the repo:
+
+- `~\.omp.json`: an Oh My Posh theme. `Profile.Common.ps1` uses it when it exists and the repo's `omp.json` otherwise.
+- `~\.vimrc.local`: sourced at the end of `vim\vimrc`, which both Vim and Neovim load.
+- `~\.config\setup.local.ps1`: extra `setup.ps1` steps.
+
 ## Zellij
 
-The Zellij config is versioned in `zellij/` (`config.kdl`, `layouts/default.kdl`). Zellij finds it through the user-level `ZELLIJ_CONFIG_DIR` environment variable. `zellij/Install-ZellijConfig.ps1` sets that variable, copies the `zellij-tab-title.wasm` plugin into `%APPDATA%\Zellij\data\plugins`, and seeds the plugin's permissions in `%LOCALAPPDATA%\Zellij\cache\permissions.kdl`. It also creates the `Zellij 💻` Start menu shortcut, which runs `zellij-terminal.exe --create 💻` to open the Zellij terminal on the `💻` session, creating it if needed. Panes run `pwsh`. The stock `%APPDATA%\Zellij\config\config.kdl` is unused.
+The Zellij config is versioned in `zellij/` (`config.kdl`, `layouts/default.kdl`). Zellij finds it through the user-level `ZELLIJ_CONFIG_DIR` environment variable. `zellij/Install-ZellijConfig.ps1` sets that variable, downloads the `zellij-tab-title.wasm` plugin from the dotfiles repository on GitHub (`-PluginSource` takes another address or a local path) into `%APPDATA%\Zellij\data\plugins`, and seeds the plugin's permissions in `%LOCALAPPDATA%\Zellij\cache\permissions.kdl`. It also creates the `Zellij 💻` Start menu shortcut, which runs `zellij-terminal.exe --create 💻` to open the Zellij terminal on the `💻` session, creating it if needed. Panes run `pwsh`. The stock `%APPDATA%\Zellij\config\config.kdl` is unused.
 
 ## Development Commands
 
@@ -142,6 +150,6 @@ Scripts in the Scripts/ directory should:
 ## Integration Points
 
 The configuration integrates with:
-- **Scoop package manager**: For ps-dotenv module installation
+- **Scoop package manager**: For ps-dotenv module installation. `setup.ps1` installs both; `Profile.Common.ps1` skips dotenv quietly when `scoop` is not on PATH
 - **Oh My Posh**: For terminal theming
 - **Git Bash**: For Git operations via Claude Code

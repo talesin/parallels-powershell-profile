@@ -220,7 +220,7 @@ pane_frame_style "full"
 
 // The option takes a single executable, and a window launched from the Start
 // menu does not see the PowerShell profile's EDITOR.
-scrollback_editor "vim"
+scrollback_editor "nvim"
 
 // Styles the `zellij terminal` desktop window; the font and size match Windows Terminal.
 terminal {

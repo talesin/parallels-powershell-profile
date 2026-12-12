@@ -10,7 +10,8 @@ shortcut that opens the Zellij terminal on a named session, creating the
 session if it does not exist. Safe to run repeatedly.
 
 .PARAMETER PluginSource
-Path to the zellij-tab-title.wasm file to install.
+Path or http(s) address of the zellij-tab-title.wasm file to install. Defaults
+to the copy in the dotfiles repository on GitHub.
 
 .PARAMETER SessionName
 Session the Start menu shortcut attaches to. The shortcut is named
@@ -25,7 +26,7 @@ Session the Start menu shortcut attaches to. The shortcut is named
 #Requires -Version 7
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$PluginSource = 'Z:\talesin\dotfiles\zellij-plugins\zellij-tab-title.wasm',
+    [string]$PluginSource = 'https://raw.githubusercontent.com/talesin/dotfiles/main/zellij-plugins/zellij-tab-title.wasm',
 
     [ValidateNotNullOrEmpty()]
     [string]$SessionName = '💻'
@@ -33,7 +34,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not (Test-Path -LiteralPath $PluginSource -PathType Leaf)) {
+$pluginIsUrl = $PluginSource -match '^https?://'
+if (-not $pluginIsUrl -and -not (Test-Path -LiteralPath $PluginSource -PathType Leaf)) {
     throw "Plugin source not found: $PluginSource"
 }
 
@@ -54,8 +56,23 @@ if ($PSCmdlet.ShouldProcess($pluginDest, "Copy $PluginSource")) {
     if (-not (Test-Path -LiteralPath $pluginDir)) {
         New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
     }
-    Copy-Item -LiteralPath $PluginSource -Destination $pluginDest -Force
-    Write-Host "Copied plugin to $pluginDest"
+    if ($pluginIsUrl) {
+        # Downloaded beside the destination, so a failed download leaves the
+        # installed plugin as it was.
+        $download = "$pluginDest.download"
+        try {
+            Invoke-WebRequest -Uri $PluginSource -OutFile $download -UseBasicParsing
+            Move-Item -LiteralPath $download -Destination $pluginDest -Force
+        }
+        finally {
+            if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download -Force }
+        }
+        Write-Host "Downloaded plugin to $pluginDest"
+    }
+    else {
+        Copy-Item -LiteralPath $PluginSource -Destination $pluginDest -Force
+        Write-Host "Copied plugin to $pluginDest"
+    }
 }
 
 # Step 3: permission cache

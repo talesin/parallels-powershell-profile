@@ -66,15 +66,36 @@ From a local folder, the script uses that folder and clones nothing.
 
 ### Steps
 
-The script runs these steps in order and skips any that are already done:
+The script runs these steps in order. A step that is not done is installed. A step that is done is upgraded when the table says so, and skipped otherwise.
 
-| Step                 | Phase     | Installs                                          |
-| -------------------- | --------- | ------------------------------------------------- |
-| `Install-PowerShell` | bootstrap | PowerShell 7, through winget                      |
-| `Install-Git`        | bootstrap | Git for Windows, through winget                   |
-| `Install-Claude`     | main      | Claude Code, through `Scripts\claude-install.ps1` |
+| Step                   | Phase     | Installs                                                                   | Upgrades on a re-run |
+| ---------------------- | --------- | -------------------------------------------------------------------------- | -------------------- |
+| `Install-PowerShell`   | bootstrap | PowerShell 7, through winget                                               | no                   |
+| `Install-Git`          | bootstrap | Git for Windows, through winget                                            | no                   |
+| `Install-Claude`       | main      | Claude Code, through `Scripts\claude-install.ps1`                          | yes, `claude update` |
+| `Install-VSCode`       | main      | Visual Studio Code, through winget                                         | yes                  |
+| `Install-OhMyPosh`     | main      | Oh My Posh, through winget                                                 | yes                  |
+| `Install-Fonts`        | main      | MesloLGS Nerd Font Mono, through `oh-my-posh font install meslo`           | no                   |
+| `Install-TerminalFont` | main      | A Windows Terminal fragment, from `terminal\font.json`, that sets the font | no                   |
+| `Install-Neovim`       | main      | Neovim, through winget                                                     | yes                  |
+| `Install-VimConfig`    | main      | `~\.vimrc` and `%LOCALAPPDATA%\nvim\init.vim`, which source `vim\vimrc`    | no                   |
+| `Install-Zellij`       | main      | Zellij, through winget                                                     | yes                  |
+| `Install-ZellijConfig` | main      | The Zellij config, through `zellij\Install-ZellijConfig.ps1`               | no                   |
+| `Install-Scoop`        | main      | Scoop, through its installer from `get.scoop.sh`                           | yes, `scoop update`  |
+| `Install-Dotenv`       | main      | ps-dotenv, through Scoop from the `insomnia` bucket                        | yes                  |
 
-A failed step prints a `Retry:` command and the other steps still run. When the script ends, open a new `pwsh` window so `PATH` picks up `pwsh`, `git` and `claude`.
+A failed step prints a `Retry:` command and the other steps still run. When the script ends, open a new `pwsh` window so `PATH` picks up the installed tools.
+
+### Settings for one machine
+
+Several VMs can share one clone, so the repository holds only what they all share. The steps write to the user's home folder on the VM and never to the repository. Each shared file loads a file for the one machine when it exists:
+
+| File on the VM              | Loaded by            | Holds                                                    |
+| --------------------------- | -------------------- | -------------------------------------------------------- |
+| `~\.config\env.local.ps1`   | `Profile.Common.ps1` | Environment variables, tab colours and other profile settings |
+| `~\.omp.json`               | `Profile.Common.ps1` | An Oh My Posh theme that replaces `omp.json`             |
+| `~\.vimrc.local`            | `vim\vimrc`          | Vim and Neovim settings                                  |
+| `~\.config\setup.local.ps1` | `setup.ps1`          | Extra setup steps, added with `Add-Step`                 |
 
 ### Options
 

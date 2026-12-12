@@ -72,7 +72,9 @@ if (Get-Module -ListAvailable -Name posh-git) {
 # --- Oh My Posh — cached init script (avoids spawning oh-my-posh.exe every shell) ---
 $ompCmd = Get-Command oh-my-posh -ErrorAction SilentlyContinue
 if ($ompCmd) {
+  # The theme for this machine when there is one, else the one in the repository.
   $ompConfig = "$HOME\.omp.json"
+  if (-not (Test-Path -LiteralPath $ompConfig -PathType Leaf)) { $ompConfig = "$env:PROFILE_HOME\omp.json" }
   $ompCachePath = Join-Path $env:TEMP 'pwsh-omp-init.ps1'
 
   # Cache is valid only if newer than both the binary and the config,
@@ -145,6 +147,8 @@ $global:__profileDeferredQueue.Enqueue({
     # ps-dotenv — manual ancestor-walk implementation that bypasses the
     # Daemon.Update() runspace bug. Walks up from $PWD to find the nearest
     # .env, snapshots prior env-var values, restores them on cd-out.
+    # Optional: skip quietly on machines without Scoop.
+    if (-not (Get-Command scoop -ErrorAction Ignore)) { return }
     try {
       $dotenvRoot = (Get-Item (scoop prefix ps-dotenv) -ErrorAction Stop).Target
       if (-not $dotenvRoot) { $dotenvRoot = scoop prefix ps-dotenv }
