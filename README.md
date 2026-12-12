@@ -73,6 +73,7 @@ The script runs these steps in order. A step that is not done is installed. A st
 | `Install-PowerShell`   | bootstrap | PowerShell 7, through winget                                               | no                   |
 | `Install-Git`          | bootstrap | Git for Windows, through winget                                            | no                   |
 | `Install-Claude`       | main      | Claude Code, through `Scripts\claude-install.ps1`                          | yes, `claude update` |
+| `Install-ClaudeSettings` | main    | Claude Code settings, status line and global instructions, from `claude\`  | no                   |
 | `Install-VSCode`       | main      | Visual Studio Code, through winget                                         | yes                  |
 | `Install-OhMyPosh`     | main      | Oh My Posh, through winget                                                 | yes                  |
 | `Install-Fonts`        | main      | MesloLGS Nerd Font Mono, through `oh-my-posh font install meslo`           | no                   |
@@ -98,6 +99,18 @@ Several VMs can share one clone, so the repository holds only what they all shar
 | `~\.omp.json`               | `Profile.Common.ps1` | An Oh My Posh theme that replaces `omp.json`             |
 | `~\.vimrc.local`            | `vim\vimrc`          | Vim and Neovim settings                                  |
 | `~\.config\setup.local.ps1` | `setup.ps1`          | Extra setup steps, added with `Add-Step`                 |
+
+### Claude Code settings
+
+`Install-ClaudeSettings` applies the files in `claude\` to `~\.claude`:
+
+- `claude\settings.json` is merged into `~\.claude\settings.json`. Where both set a value, the repository's value wins. Lists such as `permissions.allow` keep the machine's entries and gain the repository's. Keys that only the machine has are kept.
+- `claude\statusline.ps1` is copied to `~\.claude\statusline.ps1`, and the `statusLine` setting runs that copy with `pwsh`.
+- `claude\CLAUDE.global.md` is copied to `~\.claude\CLAUDE.md`, the instructions Claude Code loads in every project.
+
+A file that the step replaces is first copied to `<file>.backup-<timestamp>`.
+
+These settings stay with the machine, so set them in `~\.claude\settings.json`: `model`, `permissions.additionalDirectories`, `extraKnownMarketplaces`, `enabledPlugins` and `autoMode`.
 
 ### Options
 

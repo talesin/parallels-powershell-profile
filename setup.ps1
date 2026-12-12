@@ -34,6 +34,7 @@ Steps, in order:
   Install-PowerShell    bootstrap  PowerShell 7 through winget
   Install-Git           bootstrap  Git for Windows through winget
   Install-Claude        main       Claude Code through Scripts\claude-install.ps1; upgrades
+  Install-ClaudeSettings  main     Claude Code settings, status line and global instructions from claude\
   Install-VSCode        main       Visual Studio Code through winget; upgrades
   Install-OhMyPosh      main       Oh My Posh through winget; upgrades
   Install-Fonts         main       Meslo Nerd Font through oh-my-posh
@@ -349,6 +350,99 @@ function Get-TerminalFragment {
     }
 }
 
+function Get-ClaudeFiles {
+    # Files copied to ~\.claude as they are. The status line is a copy, not a
+    # path into the repository, because execution policy can block a script on
+    # the Mac share.
+    $names = [ordered]@{ 'statusline.ps1' = 'statusline.ps1'; 'CLAUDE.global.md' = 'CLAUDE.md' }
+    foreach ($source in $names.Keys) {
+        [pscustomobject]@{
+            Path    = Join-Base $HOME (Join-Path '.claude' $names[$source])
+            Content = [IO.File]::ReadAllText((Join-Path $script:RepoRoot (Join-Path 'claude' $source)))
+        }
+    }
+}
+
+function Get-ClaudeSettingsPath { Join-Base $HOME '.claude\settings.json' }
+
+function Get-ClaudeBaseSettings {
+    # The settings every machine shares. The status line command is built here,
+    # because it names this machine's home folder.
+    $base = [IO.File]::ReadAllText((Join-Path $script:RepoRoot 'claude\settings.json')) | ConvertFrom-Json -AsHashtable
+    $statusLine = (Join-Path $HOME '.claude\statusline.ps1') -replace '\\', '/'
+    # pwsh, because Windows PowerShell reads the script's UTF-8 block characters
+    # as ANSI.
+    $base['statusLine'] = [ordered]@{ type = 'command'; command = "pwsh -NoProfile -File `"$statusLine`"" }
+    return $base
+}
+
+function Read-ClaudeSettings {
+    # This machine's settings, or an empty table when there is no file yet.
+    $path = Get-ClaudeSettingsPath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return [ordered]@{} }
+    $text = [IO.File]::ReadAllText($path)
+    if ([string]::IsNullOrWhiteSpace($text)) { return [ordered]@{} }
+    try { $settings = $text | ConvertFrom-Json -AsHashtable }
+    catch { throw "$path is not valid JSON, so it was left as it is: $($_.Exception.Message)" }
+    if ($settings -isnot [Collections.IDictionary]) { throw "$path does not hold a JSON object, so it was left as it is." }
+    return $settings
+}
+
+function ConvertTo-SettingKey {
+    # A value as compact JSON, to compare values of any shape.
+    param($Value)
+    ConvertTo-Json -InputObject $Value -Compress -Depth 20
+}
+
+function Merge-Settings {
+    # $Base merged over $Machine. Objects merge key by key, lists become the
+    # machine's entries followed by the base entries it lacks, and for any other
+    # value the base wins. Keys only the machine has are kept.
+    param($Machine, $Base)
+    if ($Machine -is [Collections.IDictionary] -and $Base -is [Collections.IDictionary]) {
+        $merged = [ordered]@{}
+        foreach ($key in $Machine.Keys) { $merged[$key] = $Machine[$key] }
+        foreach ($key in $Base.Keys) {
+            $merged[$key] = if ($merged.Contains($key)) { Merge-Settings $merged[$key] $Base[$key] } else { $Base[$key] }
+        }
+        return $merged
+    }
+    if ($Machine -is [array] -and $Base -is [array]) {
+        $union = [Collections.Generic.List[object]]::new()
+        $seen = [Collections.Generic.HashSet[string]]::new()
+        foreach ($item in @($Machine) + @($Base)) {
+            if ($seen.Add((ConvertTo-SettingKey $item))) { $union.Add($item) }
+        }
+        return , $union.ToArray()
+    }
+    # The comma keeps a list a list: return unrolls a bare array.
+    if ($Base -is [array]) { return , $Base }
+    return $Base
+}
+
+function Test-SettingsContain {
+    # True when $Machine holds every value of $Base. Compared by value, so a
+    # file that Claude Code wrote again in another layout still passes.
+    param($Machine, $Base)
+    if ($Base -is [Collections.IDictionary]) {
+        if ($Machine -isnot [Collections.IDictionary]) { return $false }
+        foreach ($key in $Base.Keys) {
+            if (-not $Machine.Contains($key)) { return $false }
+            if (-not (Test-SettingsContain $Machine[$key] $Base[$key])) { return $false }
+        }
+        return $true
+    }
+    if ($Base -is [array]) {
+        if ($Machine -isnot [array]) { return $false }
+        $have = @($Machine | ForEach-Object { ConvertTo-SettingKey $_ })
+        foreach ($item in $Base) {
+            if ($have -cnotcontains (ConvertTo-SettingKey $item)) { return $false }
+        }
+        return $true
+    }
+    return ((ConvertTo-SettingKey $Machine) -ceq (ConvertTo-SettingKey $Base))
+}
+
 function Get-VimStubs {
     # The Vim and Neovim start files on this machine. Each sources the shared
     # vim\vimrc from the repository, so an edit there needs no second setup run.
@@ -407,6 +501,17 @@ Add-Step -Name 'Install-Claude' -Phase Main -Description 'Claude Code (Scripts\c
     if ($LASTEXITCODE -ne 0) {
         throw "claude-install.ps1 failed with exit code $LASTEXITCODE"
     }
+}
+
+Add-Step -Name 'Install-ClaudeSettings' -Phase Main -Description 'Claude Code settings, status line and global instructions (claude\)' -Test {
+    if (@(Get-ClaudeFiles | Where-Object { -not (Test-SameContent $_.Path $_.Content) }).Count -gt 0) { return $false }
+    # An unreadable settings file fails the test, and the action reports it.
+    try { Test-SettingsContain (Read-ClaudeSettings) (Get-ClaudeBaseSettings) } catch { $false }
+} -Action {
+    # Read first: an invalid settings file stops the step before anything is written.
+    $merged = Merge-Settings (Read-ClaudeSettings) (Get-ClaudeBaseSettings)
+    foreach ($file in Get-ClaudeFiles) { Set-FileContent -Path $file.Path -Content $file.Content }
+    Set-FileContent -Path (Get-ClaudeSettingsPath) -Content ((ConvertTo-Json -InputObject $merged -Depth 20) + "`n")
 }
 
 Add-Step -Name 'Install-VSCode' -Phase Main -Description 'Visual Studio Code (winget Microsoft.VisualStudioCode)' -Test {
