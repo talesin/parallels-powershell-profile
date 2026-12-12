@@ -89,7 +89,7 @@ param(
 
     [string]$Destination = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell'),
 
-    [ValidateSet('Host', 'VM')][string]$Location,
+    [string]$Location,
 
     [string]$RepositoryUrl = 'https://github.com/talesin/parallels-powershell-profile.git',
 
@@ -102,6 +102,12 @@ $ErrorActionPreference = 'Stop'
 
 # pwsh -File passes "-Step a,b" as one string, so split on commas.
 $Step = @($Step | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+# Checked here and not with ValidateSet: when the script runs through iex, an
+# unset parameter fails a validation attribute.
+if ($Location -and @('Host', 'VM') -notcontains $Location) {
+    throw "Unknown -Location: $Location. Valid values: Host, VM"
+}
 
 # Functions cannot see the script's $PSBoundParameters, so the answer is kept here.
 $script:DestinationGiven = $PSBoundParameters.ContainsKey('Destination')
