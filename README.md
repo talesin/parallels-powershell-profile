@@ -27,7 +27,7 @@ irm https://raw.githubusercontent.com/talesin/parallels-powershell-profile/main/
 
 The bootstrap puts the repository in the PowerShell 7 profile folder, `Documents\PowerShell`, and the main phase runs from there. What happens depends on the folder:
 
-- A folder that already holds a clone is used as it is.
+- A folder that already holds a clone of this repository is updated to the latest commit and used. A clone with local commits or changes that block the update is used as it is. A clone of another repository stops the script.
 - A folder that holds other files becomes a clone in place. Files the repository does not track stay. Files the repository replaces are copied first to `Documents\PowerShell.backup-<timestamp>`.
 - An empty or absent folder is cloned.
 
@@ -47,7 +47,7 @@ Parallels' Shared Profile feature maps the Windows Documents folder to the Mac's
 
 When the default folder is on the Mac host and holds no clone yet, the script asks where to install:
 
-- **Host.** One clone lives on the Mac and every VM that maps the folder shares it. Git and script loading run over the Parallels share. If PowerShell refuses to load the profile, set the execution policy to `Bypass`. If git reports dubious ownership, run the command it prints.
+- **Host.** One clone lives on the Mac and every VM that maps the folder shares it. Git and script loading run over the Parallels share. If PowerShell refuses to load the profile, set the execution policy to `Bypass`. Git refuses a repository on the share until the folder is listed as safe, so the script adds it to the user's `safe.directory` setting.
 - **VM.** The script points the current user's Documents folder at `%USERPROFILE%\Documents` on the VM disk and clones there. Files in the Mac's Documents folder no longer show in Windows Documents. Other apps see the change after the user signs out and in. Parallels can restore the mapping at sign-in. To keep the change, untick Documents under Options > Sharing > Shared Profile in the VM configuration.
 
 `-Location Host` or `-Location VM` answers the question up front. A folder passed with `-Destination` is used without the question.

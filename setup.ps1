@@ -42,7 +42,8 @@ Where to clone the repository when the script runs from GitHub. Defaults to the
 PowerShell 7 profile folder, Documents\PowerShell. Ignored when the script runs
 from a local copy.
 
-An existing clone there is used as it is. A folder that holds files but is not a
+An existing clone of this repository is fast-forwarded to the latest commit and
+used. A clone of another repository is an error. A folder that holds files but is not a
 clone becomes a clone in place: files the repository does not track stay, and
 files the repository replaces are copied first to a backup folder named
 <Destination>.backup-<timestamp>. An empty or absent folder is cloned.
@@ -113,10 +114,22 @@ if ($Location -and @('Host', 'VM') -notcontains $Location) {
 $script:DestinationGiven = $PSBoundParameters.ContainsKey('Destination')
 # Empty when the script runs from a downloaded string rather than a file.
 $script:RepoRoot = $PSScriptRoot
+# Null when the script runs through iex, which has no cmdlet of its own.
 $script:Cmdlet = $PSCmdlet
 $script:Steps = New-Object System.Collections.Generic.List[object]
 $script:Failures = New-Object System.Collections.Generic.List[object]
 $script:ExitCode = 0
+
+function Confirm-Change {
+    # ShouldProcess, for every way the script starts. Returns $false under -WhatIf.
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Action)
+    if ($script:Cmdlet) { return $script:Cmdlet.ShouldProcess($Target, $Action) }
+    if ($WhatIfPreference) {
+        Write-Host "What if: $Action on $Target"
+        return $false
+    }
+    return $true
+}
 
 function Add-Step {
     param(
@@ -229,7 +242,7 @@ function Invoke-Phase {
             continue
         }
 
-        if (-not $script:Cmdlet.ShouldProcess($s.Name, $s.Description)) { continue }
+        if (-not (Confirm-Change $s.Name $s.Description)) { continue }
 
         Write-Host "$($s.Name): running"
         try {
@@ -251,6 +264,25 @@ function Invoke-Git {
     }
 }
 
+function Add-SafeDirectory {
+    # Git refuses a repository on the Parallels share until the folder is listed
+    # as safe. The entry comes from git's own message, because git names the
+    # share by its network path.
+    param([Parameter(Mandatory)][string]$Git, [Parameter(Mandatory)][string]$Destination)
+    # Stop would turn git's stderr lines into a terminating error under 2>&1.
+    $ErrorActionPreference = 'Continue'
+    $output = (& $Git -C $Destination rev-parse --git-dir 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($output -notmatch "safe\.directory\s+'([^']+)'") { return }
+    $safe = $Matches[1]
+    if (-not (Confirm-Change $safe 'Add to git safe.directory')) { return }
+    & $Git config --global --add safe.directory $safe
+    if ($LASTEXITCODE -ne 0) {
+        throw "git config --global --add safe.directory $safe failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "Repository: added $safe to this user's git safe directories"
+}
+
 function Convert-FolderToClone {
     # Turns a folder that already holds files into a clone, in place. Files the
     # repository does not track stay where they are. A file the repository
@@ -260,6 +292,7 @@ function Convert-FolderToClone {
     Write-Host "Repository: $Destination has files, so it becomes a clone in place"
     try {
         Invoke-Git $Git @('-C', $Destination, 'init', '--quiet')
+        Add-SafeDirectory -Git $Git -Destination $Destination
         Invoke-Git $Git @('-C', $Destination, 'remote', 'add', 'origin', $RepositoryUrl)
         Invoke-Git $Git @('-C', $Destination, 'fetch', 'origin')
 
@@ -294,32 +327,71 @@ function Convert-FolderToClone {
     }
 }
 
+function Get-RepositoryKey {
+    # host/owner/name in lower case, so the https and ssh addresses of one
+    # repository compare equal.
+    param([string]$Url)
+    $key = "$Url".Trim().ToLower()
+    $key = $key -replace '^[a-z+]+://', ''
+    $key = $key -replace '^[^@/]+@', ''
+    $key = $key -replace ':', '/'
+    $key = $key -replace '\.git/*$', ''
+    return $key.TrimEnd('/')
+}
+
+function Update-Clone {
+    # Fast-forwards a clone to the latest commit of its branch. A clone that
+    # cannot be fast-forwarded, or a machine that is offline, keeps what it has.
+    param([Parameter(Mandatory)][string]$Git, [Parameter(Mandatory)][string]$Destination)
+    if (-not (Confirm-Change $Destination 'Pull the latest commits')) { return }
+    Write-Host "Repository: updating the clone in $Destination"
+    try {
+        # Fetches from $RepositoryUrl and not the clone's own remote, so a clone
+        # with an ssh remote updates on a machine that has no ssh key.
+        Invoke-Git $Git @('-C', $Destination, 'fetch', $RepositoryUrl, '+refs/heads/*:refs/remotes/origin/*')
+        Invoke-Git $Git @('-C', $Destination, 'merge', '--ff-only', '@{upstream}')
+    }
+    catch {
+        Write-Host "Repository: the clone was not updated. $($_.Exception.Message). Using it as it is."
+    }
+}
+
 function Get-Repository {
     # Returns the clone's path, or $null when -WhatIf skips the clone.
     param([Parameter(Mandatory)][string]$Destination)
-    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
-        Write-Host "Repository: using the clone in $Destination"
-        return $Destination
-    }
     $git = Get-GitPath
     if (-not $git) {
         throw 'git not found, so the repository cannot be cloned. Fix Install-Git, then retry.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $Destination '.git')) {
+        Add-SafeDirectory -Git $git -Destination $Destination
+        $origin = & $git -C $Destination remote get-url origin
+        if ($LASTEXITCODE -ne 0) {
+            throw "git could not read the origin remote of the clone in $Destination. If git printed a safe.directory command, run it, then retry."
+        }
+        if ((Get-RepositoryKey "$origin") -ne (Get-RepositoryKey $RepositoryUrl)) {
+            throw "$Destination is a clone of $origin, not of $RepositoryUrl. Pass -Destination with another folder."
+        }
+        Update-Clone -Git $git -Destination $Destination
+        Write-Host "Repository: using the clone in $Destination"
+        return $Destination
     }
 
     $hasFiles = (Test-Path -LiteralPath $Destination) -and
         @(Get-ChildItem -LiteralPath $Destination -Force).Count -gt 0
     if ($hasFiles) {
-        if (-not $script:Cmdlet.ShouldProcess($Destination, "Turn into a clone of $RepositoryUrl")) { return $null }
+        if (-not (Confirm-Change $Destination "Turn into a clone of $RepositoryUrl")) { return $null }
         Convert-FolderToClone -Git $git -Destination $Destination
         return $Destination
     }
 
-    if (-not $script:Cmdlet.ShouldProcess($Destination, "Clone $RepositoryUrl")) { return $null }
+    if (-not (Confirm-Change $Destination "Clone $RepositoryUrl")) { return $null }
     $cloneArgs = @('clone')
     if ($Branch) { $cloneArgs += @('--branch', $Branch) }
     $cloneArgs += @($RepositoryUrl, $Destination)
     Write-Host "Repository: cloning $RepositoryUrl to $Destination"
     Invoke-Git $git $cloneArgs
+    Add-SafeDirectory -Git $git -Destination $Destination
     return $Destination
 }
 
@@ -402,7 +474,7 @@ function Resolve-Destination {
         Write-Host 'Host: one clone on the Mac, shared by every VM that maps this folder.'
         Write-Host '  Git and script loading run over the Parallels share.'
         Write-Host '  If PowerShell refuses to load the profile, set the execution policy to Bypass.'
-        Write-Host '  If git reports dubious ownership, run the command it prints.'
+        Write-Host '  The folder is added to the git safe directories of this user.'
         Write-Host '  Settings for one VM go in ~\.config\env.local.ps1, which stays on the VM.'
         Write-Host ''
         Write-Host "VM: point this user's Documents folder back at $local and clone there."
@@ -427,7 +499,7 @@ function Resolve-Destination {
 
     if ($where -eq 'Host') { return $Destination }
 
-    if (-not $script:Cmdlet.ShouldProcess('Documents folder', "Point at $env:USERPROFILE\Documents")) { return $null }
+    if (-not (Confirm-Change 'Documents folder' "Point at $env:USERPROFILE\Documents")) { return $null }
     $folder = Set-LocalDocumentsFolder
     Write-Host "Repository: Documents now points at $folder. Sign out and in so other apps see it."
     return (Join-Path $folder 'PowerShell')
