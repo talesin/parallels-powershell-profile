@@ -1,3 +1,8 @@
+# Claude Code reads this output as UTF-8 through a pipe. Without these two
+# settings pwsh writes the console's OEM code page and strips the colour codes.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$PSStyle.OutputRendering  = 'Ansi'
+
 $json = $input | Out-String
 $data = $json | ConvertFrom-Json
 
