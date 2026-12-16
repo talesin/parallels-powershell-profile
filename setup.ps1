@@ -1042,7 +1042,18 @@ function Invoke-Setup {
     }
 }
 
-Invoke-Setup
+# Claude Code, winget and git write UTF-8, and PowerShell decodes piped output with
+# the console's code page. The old encoding is put back because the script can run
+# in the user's own session.
+$consoleEncoding = [Console]::OutputEncoding
+try {
+    # Fails when the host has no console. The steps still run.
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { Write-Verbose "$_" }
+    Invoke-Setup
+}
+finally {
+    try { [Console]::OutputEncoding = $consoleEncoding } catch { Write-Verbose "$_" }
+}
 
 # exit would close the window when the script runs from a downloaded string.
 if ($PSCommandPath) { exit $script:ExitCode }
