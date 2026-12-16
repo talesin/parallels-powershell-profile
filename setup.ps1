@@ -34,7 +34,7 @@ Steps, in order:
   Install-PowerShell    bootstrap  PowerShell 7 through winget
   Install-Git           bootstrap  Git for Windows through winget
   Install-Claude        main       Claude Code through Scripts\claude-install.ps1; upgrades
-  Install-ClaudeSettings  main     Claude Code settings, status line and global instructions from claude\
+  Install-ClaudeSettings  main     Claude Code settings, status line, global instructions and agent-model mod from claude\
   Install-VSCode        main       Visual Studio Code through winget; upgrades
   Install-OhMyPosh      main       Oh My Posh through winget; upgrades
   Install-Fonts         main       Meslo Nerd Font through oh-my-posh
@@ -353,8 +353,12 @@ function Get-TerminalFragment {
 function Get-ClaudeFiles {
     # Files copied to ~\.claude as they are. The status line is a copy, not a
     # path into the repository, because execution policy can block a script on
-    # the Mac share.
+    # the Mac share. The mod is a copy because Claude Code can generate files
+    # beside a mod, and the repository can be shared.
     $names = [ordered]@{ 'statusline.ps1' = 'statusline.ps1'; 'CLAUDE.global.md' = 'CLAUDE.md' }
+    foreach ($modFile in '.claude-plugin\plugin.json', 'hooks\hooks.json', 'hooks\register.tsx') {
+        $names["mods\agent-model\$modFile"] = "mods\agent-model\$modFile"
+    }
     foreach ($source in $names.Keys) {
         [pscustomobject]@{
             Path    = Join-Base $HOME (Join-Path '.claude' $names[$source])
@@ -366,13 +370,15 @@ function Get-ClaudeFiles {
 function Get-ClaudeSettingsPath { Join-Base $HOME '.claude\settings.json' }
 
 function Get-ClaudeBaseSettings {
-    # The settings every machine shares. The status line command is built here,
-    # because it names this machine's home folder.
+    # The settings every machine shares. The status line command and the mod's
+    # path are built here, because they name this machine's home folder.
     $base = [IO.File]::ReadAllText((Join-Path $script:RepoRoot 'claude\settings.json')) | ConvertFrom-Json -AsHashtable
     $statusLine = (Join-Path $HOME '.claude\statusline.ps1') -replace '\\', '/'
     # pwsh, because Windows PowerShell reads the script's UTF-8 block characters
     # as ANSI.
     $base['statusLine'] = [ordered]@{ type = 'command'; command = "pwsh -NoProfile -File `"$statusLine`"" }
+    if (-not $base.Contains('env')) { $base['env'] = [ordered]@{} }
+    $base['env']['CLAUDE_CODE_PLUGIN_DIRS'] = (Join-Path $HOME '.claude\mods\agent-model') -replace '\\', '/'
     return $base
 }
 
@@ -503,7 +509,7 @@ Add-Step -Name 'Install-Claude' -Phase Main -Description 'Claude Code (Scripts\c
     }
 }
 
-Add-Step -Name 'Install-ClaudeSettings' -Phase Main -Description 'Claude Code settings, status line and global instructions (claude\)' -Test {
+Add-Step -Name 'Install-ClaudeSettings' -Phase Main -Description 'Claude Code settings, status line, global instructions and agent-model mod (claude\)' -Test {
     if (@(Get-ClaudeFiles | Where-Object { -not (Test-SameContent $_.Path $_.Content) }).Count -gt 0) { return $false }
     # An unreadable settings file fails the test, and the action reports it.
     try { Test-SettingsContain (Read-ClaudeSettings) (Get-ClaudeBaseSettings) } catch { $false }

@@ -73,7 +73,7 @@ The script runs these steps in order. A step that is not done is installed. A st
 | `Install-PowerShell`   | bootstrap | PowerShell 7, through winget                                               | no                   |
 | `Install-Git`          | bootstrap | Git for Windows, through winget                                            | no                   |
 | `Install-Claude`       | main      | Claude Code, through `Scripts\claude-install.ps1`                          | yes, `claude update` |
-| `Install-ClaudeSettings` | main    | Claude Code settings, status line and global instructions, from `claude\`  | no                   |
+| `Install-ClaudeSettings` | main    | Claude Code settings, status line, instructions and mod, from `claude\`    | no                   |
 | `Install-VSCode`       | main      | Visual Studio Code, through winget                                         | yes                  |
 | `Install-OhMyPosh`     | main      | Oh My Posh, through winget                                                 | yes                  |
 | `Install-Fonts`        | main      | MesloLGS Nerd Font Mono, through `oh-my-posh font install meslo`           | no                   |
@@ -107,6 +107,7 @@ Several VMs can share one clone, so the repository holds only what they all shar
 - `claude\settings.json` is merged into `~\.claude\settings.json`. Where both set a value, the repository's value wins. Lists such as `permissions.allow` keep the machine's entries and gain the repository's. Keys that only the machine has are kept.
 - `claude\statusline.ps1` is copied to `~\.claude\statusline.ps1`, and the `statusLine` setting runs that copy with `pwsh`.
 - `claude\CLAUDE.global.md` is copied to `~\.claude\CLAUDE.md`, the instructions Claude Code loads in every project.
+- `claude\mods\agent-model` is copied to `~\.claude\mods\agent-model`, and `env.CLAUDE_CODE_PLUGIN_DIRS` is set to that copy, replacing any value the machine had. The mod puts the model in front of each row in the agent panel, for example `haiku 5.5`, in a colour for each model family. A session loads it at startup. Run its tests with `claude plugin test claude\mods\agent-model`.
 
 A file that the step replaces is first copied to `<file>.backup-<timestamp>`.
 

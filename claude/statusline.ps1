@@ -1,71 +1,82 @@
-# Claude Code reads this output as UTF-8 through a pipe. Without these two
-# settings pwsh writes the console's OEM code page and strips the colour codes.
+# Status line for Claude Code. Reads the session payload as JSON on stdin and
+# prints two lines:
+#   <dir> [wt:<name>]  (<branch> +S ~M)  <model>
+#   <bar> <pct>% | $<cost> | <m>m<s>s | 5h:<n>%
+# Line 1 shows the working directory with $HOME as ~, the worktree name when the
+# session runs in one, the git branch with the counts of staged (+S) and
+# unstaged (~M) changed files, and the model. Line 2 shows a 10-cell context
+# window bar (green below 70%, yellow to 89%, red from 90%), the session cost and
+# duration, and the five-hour rate limit when the payload carries it.
+#
+# Must always exit 0: Claude Code discards the output on a non-zero exit. An
+# empty or invalid payload prints nothing.
+
+# Claude Code pipes UTF-8 in and out. Without these settings pwsh uses the
+# console's OEM code page both ways and strips the colour codes.
+[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $PSStyle.OutputRendering  = 'Ansi'
 
-$json = $input | Out-String
-$data = $json | ConvertFrom-Json
+try { $data = $input | Out-String | ConvertFrom-Json -ErrorAction Stop } catch { exit 0 }
+if ($null -eq $data) { exit 0 }
 
-$model   = $data.model.display_name
-$cwd     = $data.workspace.current_dir
-$dirname = Split-Path $cwd -Leaf
-
-try { $pct   = [int]$data.context_window.used_percentage }   catch { $pct   = 0 }
-try { $cost  = [double]$data.cost.total_cost_usd }           catch { $cost  = 0.0 }
-try { $durMs = [long]$data.cost.total_duration_ms }          catch { $durMs = 0 }
+function Get-Floor {
+    # $Value rounded down, or 0 when it is missing or not a number.
+    param($Value)
+    try { [long][Math]::Floor([double]$Value) } catch { 0 }
+}
 
 $ESC    = [char]27
-$CYAN   = "$ESC[36m"
 $GREEN  = "$ESC[32m"
 $YELLOW = "$ESC[33m"
 $RED    = "$ESC[31m"
 $DIM    = "$ESC[2m"
 $RESET  = "$ESC[0m"
 
-# Worktree indicator (--worktree sessions or any linked git worktree)
-$worktree = ""
-if ($data.worktree -and $data.worktree.name) {
-    $worktree = " ${DIM}[wt:$($data.worktree.name)]${RESET}"
-} elseif ($data.workspace.git_worktree) {
-    $worktree = " ${DIM}[wt:$($data.workspace.git_worktree)]${RESET}"
+$dir      = [string]($data.workspace.current_dir ? $data.workspace.current_dir : $data.cwd)
+$worktree = $data.worktree.name ? $data.worktree.name : $data.workspace.git_worktree
+$model    = $data.model.display_name
+
+# Only a whole path segment counts, so a sibling such as C:\Users\me2 stays whole.
+$shownDir = $dir
+if ($HOME -and $dir.StartsWith($HOME, [StringComparison]::OrdinalIgnoreCase)) {
+    $rest = $dir.Substring($HOME.Length)
+    if ($rest -eq '' -or $rest[0] -in '\', '/') { $shownDir = "~$rest" }
 }
 
-# Git branch + staged/modified counts
-$branchPart = ""
-try {
-    $b = git branch --show-current 2>$null
-    if ($b) {
-        $staged   = (git diff --cached --numstat 2>$null).Count
-        $modified = (git diff --numstat 2>$null).Count
-        $ind = ""
-        if ($staged -gt 0)   { $ind += " ${GREEN}+$staged${RESET}" }
-        if ($modified -gt 0) { $ind += " ${YELLOW}~$modified${RESET}" }
-        $branchPart = " ${DIM}|${RESET} $b$ind"
+# --no-optional-locks keeps the status line from holding the index lock against
+# the user's own git commands.
+$gitPart = ''
+if ($dir -and (Get-Command git -CommandType Application -ErrorAction Ignore)) {
+    $branch = git --no-optional-locks -C $dir branch --show-current 2>$null
+    if ($branch) {
+        $staged   = @(git --no-optional-locks -C $dir diff --cached --numstat 2>$null).Count
+        $modified = @(git --no-optional-locks -C $dir diff --numstat 2>$null).Count
+        $gitPart = $branch
+        if ($staged -gt 0)   { $gitPart += " ${GREEN}+$staged${RESET}" }
+        if ($modified -gt 0) { $gitPart += " ${YELLOW}~$modified${RESET}" }
+        $gitPart = "($gitPart)"
     }
-} catch {}
+}
 
-# Line 1: model · folder · worktree · branch
-Write-Host "${CYAN}[$model]${RESET} $dirname$worktree$branchPart"
+$place = @($shownDir; if ($worktree) { "${DIM}[wt:$worktree]${RESET}" }) -ne '' -join ' '
+Write-Host (@($place, $gitPart, $model) -ne $null -ne '' -join '  ')
 
-# Context bar (green < 70%, yellow 70–89%, red 90%+)
-if ($pct -ge 90)     { $barColor = $RED }
-elseif ($pct -ge 70) { $barColor = $YELLOW }
-else                  { $barColor = $GREEN }
-$filled = [Math]::Min(10, [int]($pct / 10))
-$bar    = ("▓" * $filled) + ("░" * (10 - $filled))
+$pct = Get-Floor $data.context_window.used_percentage
+$barColor = if ($pct -ge 90) { $RED } elseif ($pct -ge 70) { $YELLOW } else { $GREEN }
+$filled = [Math]::Clamp((Get-Floor ($pct / 10)), 0, 10)
+$bar    = ('▓' * $filled) + ('░' * (10 - $filled))
 
-$mins    = [int]($durMs / 60000)
-$secs    = [int](($durMs % 60000) / 1000)
-$costStr = "`$$($cost.ToString('F2'))"
+try { $cost = [double]$data.cost.total_cost_usd } catch { $cost = 0.0 }
+$costStr = '$' + $cost.ToString('F2', [cultureinfo]::InvariantCulture)
 
-# Rate limit (Pro/Max only; absent for API users)
-$ratePart = ""
-try {
-    if ($data.rate_limits -and $data.rate_limits.five_hour) {
-        $fiveH    = [int]$data.rate_limits.five_hour.used_percentage
-        $ratePart = " ${DIM}| 5h:$fiveH%${RESET}"
-    }
-} catch {}
+$totalSecs = Get-Floor ($data.cost.total_duration_ms / 1000)
+$mins = Get-Floor ($totalSecs / 60)
+$secs = $totalSecs % 60
 
-# Line 2: context bar · % · cost · duration · rate limit
+# Pro and Max only; absent for API users.
+$fiveHour = $data.rate_limits.five_hour.used_percentage
+$ratePart = if ($null -ne $fiveHour) { " ${DIM}| 5h:$(Get-Floor $fiveHour)%${RESET}" }
+
 Write-Host "$barColor$bar$RESET $pct% ${DIM}|${RESET} ${YELLOW}$costStr${RESET} ${DIM}|${RESET} ${mins}m${secs}s$ratePart"
+exit 0

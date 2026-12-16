@@ -2,3 +2,5 @@ Help/
 Modules/
 .secrets.ps1
 zellij/config.kdl.bak
+claude/mods/*/.claude-plugin/types/
+claude/mods/*/tsconfig.json
