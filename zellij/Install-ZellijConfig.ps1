@@ -26,7 +26,7 @@ Session the Start menu shortcut attaches to. The shortcut is named
 #Requires -Version 7
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$PluginSource = 'https://raw.githubusercontent.com/talesin/dotfiles/main/zellij-plugins/zellij-tab-title.wasm',
+    [string]$PluginSource = 'https://raw.githubusercontent.com/talesin/dotfiles/main/zellij/plugins/zellij-tab-title.wasm',
 
     [ValidateNotNullOrEmpty()]
     [string]$SessionName = '💻'
