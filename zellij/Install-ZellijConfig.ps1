@@ -39,9 +39,49 @@ if (-not $pluginIsUrl -and -not (Test-Path -LiteralPath $PluginSource -PathType 
     throw "Plugin source not found: $PluginSource"
 }
 
+function Get-FinalPath {
+    # The path Windows reaches after following links, shares and mapped drives,
+    # so C:\Mac\Home, Z:\ and \\Mac\Home name one folder. $null when the path
+    # does not exist.
+    param([string]$Path)
+    if (-not ('ZellijConfig.FinalPath' -as [type])) {
+        Add-Type -Namespace ZellijConfig -Name FinalPath -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder buffer, uint length, uint flags);
+
+public static string Get(string path) {
+    // Share read, write and delete; open existing; backup semantics, which opens directories.
+    using (var handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+        if (handle.IsInvalid) return null;
+        var buffer = new System.Text.StringBuilder(1024);
+        uint length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+        return (length == 0 || length >= buffer.Capacity) ? null : buffer.ToString();
+    }
+}
+'@
+    }
+    return [ZellijConfig.FinalPath]::Get($Path)
+}
+
+function Test-SamePath {
+    # Falls back to comparing the text when either path does not resolve.
+    param([string]$Path, [string]$OtherPath)
+    if ([string]::IsNullOrEmpty($Path) -or [string]::IsNullOrEmpty($OtherPath)) { return $false }
+    $final = Get-FinalPath $Path
+    $otherFinal = Get-FinalPath $OtherPath
+    if ($final -and $otherFinal) { return [string]::Equals($final, $otherFinal, [StringComparison]::Ordinal) }
+    return $Path.TrimEnd('\') -eq $OtherPath.TrimEnd('\')
+}
+
 # Step 1: ZELLIJ_CONFIG_DIR
-if ([Environment]::GetEnvironmentVariable('ZELLIJ_CONFIG_DIR', 'User') -eq $PSScriptRoot) {
-    Write-Host "ZELLIJ_CONFIG_DIR already set to $PSScriptRoot"
+# A value that names this folder another way, such as through C:\Mac\Home or a
+# mapped drive, is kept.
+$currentConfigDir = [Environment]::GetEnvironmentVariable('ZELLIJ_CONFIG_DIR', 'User')
+if (Test-SamePath $currentConfigDir $PSScriptRoot) {
+    Write-Host "ZELLIJ_CONFIG_DIR already set to $currentConfigDir"
 }
 elseif ($PSCmdlet.ShouldProcess('ZELLIJ_CONFIG_DIR (User)', "Set to $PSScriptRoot")) {
     [Environment]::SetEnvironmentVariable('ZELLIJ_CONFIG_DIR', $PSScriptRoot, 'User')

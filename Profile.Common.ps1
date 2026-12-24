@@ -23,11 +23,20 @@ if (Test-Path "$env:PROFILE_HOME\.secrets.ps1") {
 }
 
 # --- PATH ---
-$env:Path = (($env:Path -split ";") + @(
-    "$env:PROFILE_HOME\Scripts",
-    "$HOME\.local\bin",
-    "$env:LOCALAPPDATA\Programs\oh-my-posh\bin"
-  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique) -join ";"
+# The saved machine and user PATH are read again, because a pane can inherit a
+# PATH from before the latest install: a Zellij server or VS Code started
+# earlier hands its old PATH to every new shell. Inherited entries stay first,
+# so one a parent put in front, such as a Python venv, keeps its place.
+$pathSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$env:Path = @(
+  ($env:Path -split ";")
+  ([Environment]::GetEnvironmentVariable("Path", "Machine") -split ";")
+  ([Environment]::GetEnvironmentVariable("Path", "User") -split ";")
+  "$env:PROFILE_HOME\Scripts"
+  "$HOME\.local\bin"
+  "$env:LOCALAPPDATA\Programs\oh-my-posh\bin"
+) | Where-Object { $_ -and $pathSeen.Add($_.TrimEnd("\")) -and (Test-Path -LiteralPath $_) } | Join-String -Separator ";"
+Remove-Variable pathSeen
 
 # --- PATHEXT: let PowerShell run .ps1 scripts on PATH by base name ---
 if (($env:PATHEXT -split ";") -notcontains ".PS1") {

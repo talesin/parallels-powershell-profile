@@ -47,6 +47,7 @@ Steps, in order:
   Install-Dotenv        main       ps-dotenv through Scoop, from the insomnia bucket; upgrades
   Install-Python        main       Python Install Manager through winget, then the default Python; upgrades
   Install-GitHubCli     main       GitHub CLI (gh) through winget; upgrades
+  Install-DotNet        main       .NET SDK 10 and 11 through winget, 11 the default; upgrades
 
 .PARAMETER Step
 Run only the named main steps, and run their install action even when their
@@ -236,6 +237,18 @@ function Get-CommandPath {
 }
 
 function Get-ClaudePath { Get-CommandPath @((Join-Base $HOME '.local\bin\claude.exe')) 'claude' }
+
+# The SDK majors Install-DotNet installs. With no global.json, dotnet runs the
+# highest SDK installed, so the last major here is the default.
+$script:DotNetSdkMajors = @(10, 11)
+
+function Test-DotNetSdks {
+    $dotnet = Get-CommandPath @((Join-Base $env:ProgramFiles 'dotnet\dotnet.exe')) 'dotnet'
+    if (-not $dotnet) { return $false }
+    # Each line reads "<version> [<path>]".
+    $installed = @(& $dotnet --list-sdks 2>$null | ForEach-Object { ($_ -split '\.')[0] })
+    return @($script:DotNetSdkMajors | Where-Object { $installed -notcontains "$_" }).Count -eq 0
+}
 
 function Get-OhMyPoshPath {
     Get-CommandPath @(
@@ -460,9 +473,47 @@ function Get-VimStubs {
     }
 }
 
+function Get-FinalPath {
+    # The path Windows reaches after following links, shares and mapped drives,
+    # so C:\Mac\Home, Z:\ and \\Mac\Home name one folder. $null when the path
+    # does not exist or the system is not Windows.
+    param([string]$Path)
+    if ([Environment]::OSVersion.Platform -ne 'Win32NT') { return $null }
+    if (-not ('SetupPaths.FinalPath' -as [type])) {
+        Add-Type -Namespace SetupPaths -Name FinalPath -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle handle, System.Text.StringBuilder buffer, uint length, uint flags);
+
+public static string Get(string path) {
+    // Share read, write and delete; open existing; backup semantics, which opens directories.
+    using (var handle = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+        if (handle.IsInvalid) return null;
+        var buffer = new System.Text.StringBuilder(1024);
+        uint length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+        return (length == 0 || length >= buffer.Capacity) ? null : buffer.ToString();
+    }
+}
+'@
+    }
+    return [SetupPaths.FinalPath]::Get($Path)
+}
+
+function Test-SamePath {
+    # Falls back to comparing the text when either path does not resolve.
+    param([string]$Path, [string]$OtherPath)
+    if ([string]::IsNullOrEmpty($Path) -or [string]::IsNullOrEmpty($OtherPath)) { return $false }
+    $final = Get-FinalPath $Path
+    $otherFinal = Get-FinalPath $OtherPath
+    if ($final -and $otherFinal) { return [string]::Equals($final, $otherFinal, [StringComparison]::Ordinal) }
+    return $Path.TrimEnd('\') -eq $OtherPath.TrimEnd('\')
+}
+
 function Test-ZellijConfig {
     $configDir = Join-Path $script:RepoRoot 'zellij'
-    if ([Environment]::GetEnvironmentVariable('ZELLIJ_CONFIG_DIR', 'User') -ne $configDir) { return $false }
+    if (-not (Test-SamePath ([Environment]::GetEnvironmentVariable('ZELLIJ_CONFIG_DIR', 'User')) $configDir)) { return $false }
     if (-not (Test-FileUnder $env:APPDATA 'Zellij\data\plugins\zellij-tab-title.wasm')) { return $false }
     $permissions = Join-Base $env:LOCALAPPDATA 'Zellij\cache\permissions.kdl'
     if (-not $permissions -or -not (Test-Path -LiteralPath $permissions -PathType Leaf)) { return $false }
@@ -641,6 +692,15 @@ Add-Step -Name 'Install-GitHubCli' -Phase Main -Description 'GitHub CLI (winget 
     Install-WingetPackage 'GitHub.cli'
 } -Update {
     Install-WingetPackage 'GitHub.cli'
+}
+
+Add-Step -Name 'Install-DotNet' -Phase Main -Description '.NET SDK 10 and 11, 11 the default (winget Microsoft.DotNet.SDK.10 and .11)' -Test {
+    Test-DotNetSdks
+} -Action {
+    foreach ($major in $script:DotNetSdkMajors) { Install-WingetPackage "Microsoft.DotNet.SDK.$major" }
+    if (-not (Test-DotNetSdks)) { throw 'winget install finished, but dotnet --list-sdks does not list every SDK.' }
+} -Update {
+    foreach ($major in $script:DotNetSdkMajors) { Install-WingetPackage "Microsoft.DotNet.SDK.$major" }
 }
 
 # Steps for one machine. The file lives on the VM, outside the repository, and

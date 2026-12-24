@@ -86,6 +86,7 @@ The script runs these steps in order. A step that is not done is installed. A st
 | `Install-Dotenv`       | main      | ps-dotenv, through Scoop from the `insomnia` bucket                        | yes                  |
 | `Install-Python`       | main      | The Python Install Manager, through winget, then the default Python        | yes                  |
 | `Install-GitHubCli`    | main      | The GitHub CLI (`gh`), through winget                                      | yes                  |
+| `Install-DotNet`       | main      | The .NET 10 and 11 SDKs, through winget; 11 is the default                 | yes                  |
 
 A failed step prints a `Retry:` command and the other steps still run. When the script ends, open a new `pwsh` window so `PATH` picks up the installed tools.
 
