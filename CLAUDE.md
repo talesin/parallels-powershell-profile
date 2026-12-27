@@ -132,6 +132,7 @@ Approve-DotenvDir -Path "C:\dev" -Recurse
 
 ### Custom Functions
 - `Set-EnvVar`: Hook function that runs before Oh My Posh render to update dotenv
+- `cdgit` (`Set-GitLocation` in `GitLocation.ps1`): a worktree menu with no arguments, a switch by folder or branch name, and `-New <branch>` / `-Remove <name-or-branch>`, which create or remove a worktree of the current repository without prompts
 
 ## Working with this Repository
 

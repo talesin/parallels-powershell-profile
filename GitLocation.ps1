@@ -315,12 +315,40 @@ function Set-GitLocation {
         to that repository or worktree using tab completion. When called without arguments,
         shows an interactive menu for selection.
 
+        With -New or -Remove, creates or removes a worktree of the repository containing
+        the current directory without prompting.
+
     .PARAMETER Name
         The folder name of the repository or worktree to switch to. A branch name
         checked out in one of the current repository's worktrees is also accepted;
         a folder name takes precedence when both match.
         Supports tab completion for available locations.
         If not provided, shows an interactive menu.
+
+    .PARAMETER New
+        Branch to create a worktree for. An existing branch is checked out; otherwise
+        the branch is created from -From.
+
+    .PARAMETER From
+        Existing local branch that a new branch starts from. Defaults to the branch
+        checked out in the main worktree. Not used when the -New branch already exists.
+
+    .PARAMETER Folder
+        Folder name for the new worktree, created beside the main worktree. Defaults to
+        the repository folder name followed by the sanitized branch name.
+
+    .PARAMETER NoInit
+        Skips restoring the new worktree's dependencies.
+
+    .PARAMETER NoSwitch
+        Leaves the current directory unchanged after creating the worktree.
+
+    .PARAMETER Remove
+        Folder name or checked-out branch of the current repository's worktree to remove.
+        A folder name takes precedence when both match. The main worktree cannot be removed.
+
+    .PARAMETER Force
+        Removes the worktree even when it has uncommitted changes.
 
     .EXAMPLE
         Set-GitLocation
@@ -338,6 +366,15 @@ function Set-GitLocation {
         Set-GitLocation develop
         From inside any my-repo worktree, switches to the worktree with develop checked out.
 
+    .EXAMPLE
+        Set-GitLocation -New feature/login -From develop -NoSwitch
+        Creates a worktree for feature/login, branched from develop, and stays in the
+        current directory.
+
+    .EXAMPLE
+        Set-GitLocation -Remove feature/login -Force
+        Removes the worktree that has feature/login checked out, discarding uncommitted changes.
+
     .NOTES
         Press Tab to autocomplete available repository and worktree names.
         Inside a repository with linked worktrees, completion lists only that
@@ -348,10 +385,10 @@ function Set-GitLocation {
     .OUTPUTS
         None. Changes the current directory to the specified location.
     #>
-    [CmdletBinding()]
+    [CmdletBinding(DefaultParameterSetName='Switch')]
     [OutputType([void])]
     param (
-        [Parameter(Mandatory=$false, Position=0)]
+        [Parameter(Mandatory=$false, Position=0, ParameterSetName='Switch')]
         [ArgumentCompleter({
             param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
@@ -402,8 +439,106 @@ function Set-GitLocation {
             }
             throw "Unknown git location or branch: $_. Use tab completion to see available options."
         })]
-        [string]$Name
+        [string]$Name,
+
+        [Parameter(Mandatory=$true, ParameterSetName='New')]
+        [ValidateNotNullOrEmpty()]
+        [string]$New,
+
+        [Parameter(ParameterSetName='New')]
+        [ArgumentCompleter({
+            param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+
+            git branch --format='%(refname:short)' 2>$null |
+                Where-Object { $_ -like "$wordToComplete*" } |
+                ForEach-Object {
+                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', "[Branch] $_")
+                }
+        })]
+        [ValidateNotNullOrEmpty()]
+        [string]$From,
+
+        [Parameter(ParameterSetName='New')]
+        [ValidateNotNullOrEmpty()]
+        [string]$Folder,
+
+        [Parameter(ParameterSetName='New')]
+        [switch]$NoInit,
+
+        [Parameter(ParameterSetName='New')]
+        [switch]$NoSwitch,
+
+        [Parameter(Mandatory=$true, ParameterSetName='Remove')]
+        [ArgumentCompleter({
+            param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+
+            # Linked worktrees only: the main worktree (first) cannot be removed
+            Get-GitWorktrees | Select-Object -Skip 1 | ForEach-Object {
+                if ($_.Name -like "$wordToComplete*") {
+                    [System.Management.Automation.CompletionResult]::new(
+                        $_.Name, $_.Name, 'ParameterValue', "[Worktree] $($_.Path)")
+                }
+                if ($_.PSObject.Properties['Branch'] -and $_.Branch -and
+                    $_.Branch -ne '(detached HEAD)' -and
+                    $_.Branch -ne $_.Name -and
+                    $_.Branch -like "$wordToComplete*") {
+                    [System.Management.Automation.CompletionResult]::new(
+                        $_.Branch, $_.Branch, 'ParameterValue', "[Branch] $($_.Path) ($($_.Name))")
+                }
+            }
+        })]
+        [ValidateNotNullOrEmpty()]
+        [string]$Remove,
+
+        [Parameter(ParameterSetName='Remove')]
+        [switch]$Force
     )
+
+    if ($PSCmdlet.ParameterSetName -ne 'Switch') {
+        $worktrees = @(Get-GitWorktrees)
+        if ($worktrees.Count -eq 0) {
+            Write-Error "Not in a git repository. Run this from inside the repository whose worktrees you want to change."
+            return
+        }
+
+        if ($PSCmdlet.ParameterSetName -eq 'New') {
+            # No confirmation prompts from any cmdlet run while creating the worktree
+            $ConfirmPreference = 'None'
+
+            $createArgs = @{
+                BaseWorktree   = $worktrees[0]
+                RepositoryRoot = ConvertTo-MappedPath -InputPath $worktrees[0].Path
+                Branch         = $New
+                NoInit         = $NoInit
+                NoSwitch       = $NoSwitch
+            }
+            if ($From) { $createArgs['BaseBranch'] = $From }
+            if ($Folder) { $createArgs['Folder'] = $Folder }
+            New-GitWorktree @createArgs
+            return
+        }
+
+        # A folder name takes precedence over a branch name
+        $removeIndex = -1
+        for ($i = 0; $i -lt $worktrees.Count; $i++) {
+            if ($worktrees[$i].Name -eq $Remove) { $removeIndex = $i; break }
+        }
+        for ($i = 0; $removeIndex -lt 0 -and $i -lt $worktrees.Count; $i++) {
+            $wt = $worktrees[$i]
+            if ($wt.PSObject.Properties['Branch'] -and $wt.Branch -and
+                $wt.Branch -ne '(detached HEAD)' -and $wt.Branch -eq $Remove) {
+                $removeIndex = $i
+            }
+        }
+        if ($removeIndex -lt 0) {
+            Write-Error "No worktree of this repository matches folder or branch: $Remove"
+            return
+        }
+
+        Remove-GitWorktree -SelectedWorktree $worktrees[$removeIndex] -AllWorktrees $worktrees `
+            -SelectedIndex $removeIndex -NoPrompt -Force:$Force
+        return
+    }
 
     # If no name provided, show interactive menu
     if ([string]::IsNullOrWhiteSpace($Name)) {
@@ -956,7 +1091,11 @@ function Update-SourceBranchFromOrigin {
 
         [Parameter(Mandatory=$true)]
         [ValidateNotNullOrEmpty()]
-        [string]$BranchName
+        [string]$BranchName,
+
+        # Output of Get-GitWorktrees for this repository; read from RepositoryRoot when omitted
+        [Parameter(Mandatory=$false)]
+        [array]$Worktrees
     )
 
     Write-Host "Fetching origin..." -ForegroundColor Cyan
@@ -989,13 +1128,30 @@ function Update-SourceBranchFromOrigin {
 
     if ($localIsAncestorOfOrigin) {
         Write-Host "Fast-forwarding '$BranchName' to origin/$BranchName..." -ForegroundColor Cyan
-        git -C "$RepositoryRoot" merge --ff-only "origin/$BranchName" 2>&1 | Out-Null
+        if (-not $Worktrees) {
+            Push-Location -LiteralPath $RepositoryRoot
+            try { $Worktrees = @(Get-GitWorktrees) }
+            finally { Pop-Location }
+        }
+
+        # A merge moves whatever a worktree has checked out, so it has to run where the branch is.
+        # Without a worktree list, RepositoryRoot is assumed to have the branch checked out.
+        $holder = $Worktrees | Where-Object { $_.Branch -ceq $BranchName } | Select-Object -First 1
+        if ($holder -or -not $Worktrees) {
+            $mergePath = if ($holder) { $holder.Path } else { $RepositoryRoot }
+            git -C "$mergePath" merge --ff-only "origin/$BranchName" 2>&1 | Out-Null
+            $failureHint = "The working tree at '$mergePath' may have uncommitted changes in the way."
+        }
+        else {
+            # Not checked out anywhere: update the ref itself; git refuses a non-fast-forward
+            git -C "$RepositoryRoot" fetch . "refs/remotes/origin/${BranchName}:refs/heads/$BranchName" 2>&1 | Out-Null
+            $failureHint = "A rebase or bisect of the branch may be in progress in a worktree."
+        }
         if ($LASTEXITCODE -eq 0) {
             Write-Host "Source branch '$BranchName' fast-forwarded to origin." -ForegroundColor Green
             return $true
         }
-        Write-Warning ("git merge --ff-only failed for '$BranchName'. " +
-                       "The branch may already be checked out in another worktree, or the working tree may be dirty.")
+        Write-Warning "Could not fast-forward '$BranchName' to origin/$BranchName. $failureHint"
         return $false
     }
 
@@ -1049,9 +1205,10 @@ function New-GitWorktree {
         Creates a new Git worktree from a base worktree.
 
     .DESCRIPTION
-        Interactively creates a new Git worktree with a new or existing branch.
-        Automatically copies configuration files (.env, CLAUDE.md, .claude) and
-        initializes project dependencies in the new worktree.
+        Creates a new Git worktree with a new or existing branch, prompting for the
+        branch and folder names unless -Branch is given. Automatically copies
+        configuration files (.env, CLAUDE.md, .claude) and initializes project
+        dependencies in the new worktree.
 
     .PARAMETER BaseWorktree
         The base worktree object containing branch information.
@@ -1059,12 +1216,33 @@ function New-GitWorktree {
     .PARAMETER RepositoryRoot
         The root path of the Git repository.
 
+    .PARAMETER Branch
+        Branch for the worktree. An existing branch is checked out; otherwise it is
+        created from the base branch. When given, nothing is prompted for.
+
+    .PARAMETER BaseBranch
+        Existing local branch to create a new branch from, in place of the branch of
+        BaseWorktree.
+
+    .PARAMETER Folder
+        Folder name for the worktree. Path separators and '..' are rejected.
+
+    .PARAMETER NoInit
+        Skips dependency initialization and the lock-file revert that follows it.
+
+    .PARAMETER NoSwitch
+        Leaves the current directory unchanged.
+
     .EXAMPLE
         New-GitWorktree -BaseWorktree $worktree -RepositoryRoot "C:\Projects\MyRepo"
         Creates a new worktree based on the specified base worktree.
 
+    .EXAMPLE
+        New-GitWorktree -BaseWorktree $worktree -RepositoryRoot "C:\Projects\MyRepo" -Branch feature/login
+        Creates a worktree for feature/login without prompting.
+
     .OUTPUTS
-        None. Creates a new worktree directory and switches to it.
+        None. Creates a new worktree directory and, without -NoSwitch, switches to it.
     #>
     [CmdletBinding()]
     [OutputType([void])]
@@ -1076,7 +1254,23 @@ function New-GitWorktree {
         [Parameter(Mandatory=$true)]
         [ValidateNotNullOrEmpty()]
         [ValidateScript({ Test-Path $_ -PathType Container })]
-        [string]$RepositoryRoot
+        [string]$RepositoryRoot,
+
+        [Parameter(Mandatory=$false)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Branch,
+
+        [Parameter(Mandatory=$false)]
+        [ValidateNotNullOrEmpty()]
+        [string]$BaseBranch,
+
+        [Parameter(Mandatory=$false)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Folder,
+
+        [switch]$NoInit,
+
+        [switch]$NoSwitch
     )
 
     Write-Host "`n" -NoNewline
@@ -1085,27 +1279,34 @@ function New-GitWorktree {
     Write-Host ("=" * 80) -ForegroundColor Cyan
 
     # Get base branch
-    $baseBranch = $BaseWorktree.Branch
-    if (-not $baseBranch -or $baseBranch -eq '(detached HEAD)') {
+    if ($BaseBranch) {
+        git -C "$RepositoryRoot" show-ref --verify --quiet "refs/heads/$BaseBranch"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Base branch is not a local branch: $BaseBranch"
+            return
+        }
+    }
+    $sourceBranch = if ($BaseBranch) { $BaseBranch } else { $BaseWorktree.Branch }
+    if (-not $sourceBranch -or $sourceBranch -eq '(detached HEAD)') {
         Write-Error "Cannot create a new worktree from a detached HEAD. Please checkout a branch first using: git checkout <branch-name>"
         return
     }
 
     Write-Host "Base branch: " -NoNewline -ForegroundColor Gray
-    Write-Host "$baseBranch" -ForegroundColor Green
+    Write-Host "$sourceBranch" -ForegroundColor Green
     Write-Host ""
 
     # Ensure the source branch is current with origin before creating the worktree.
     # Also causes the subsequent git branch -a check to see fresh remote refs.
-    $syncOk = Update-SourceBranchFromOrigin -RepositoryRoot $RepositoryRoot -BranchName $baseBranch
+    $syncOk = Update-SourceBranchFromOrigin -RepositoryRoot $RepositoryRoot -BranchName $sourceBranch -Worktrees @(Get-GitWorktrees)
     if (-not $syncOk) {
-        Write-Error "Aborting worktree creation: source branch '$baseBranch' could not be synced with origin."
+        Write-Error "Aborting worktree creation: source branch '$sourceBranch' could not be synced with origin."
         return
     }
     Write-Host ""
 
-    # Prompt for new branch name
-    $newBranch = Read-Host "Enter new branch name"
+    # Prompt for the new branch name unless one was passed
+    $newBranch = if ($Branch) { $Branch } else { Read-Host "Enter new branch name" }
     if ([string]::IsNullOrWhiteSpace($newBranch)) {
         Write-Host "Cancelled: No branch name provided" -ForegroundColor Yellow
         return
@@ -1114,16 +1315,19 @@ function New-GitWorktree {
     # Check if branch already exists
     $branchExists = $false
     try {
-        $existingBranches = git branch -a 2>&1
+        $existingBranches = git -C "$RepositoryRoot" branch -a 2>&1
         $gitExitCode = $LASTEXITCODE
         if ($gitExitCode -eq 0) {
             $branchMatch = $existingBranches | Where-Object {
-                $_ -match "^\s*\*?\s*$([regex]::Escape($newBranch))$" -or
+                $_ -match "^\s*[*+]?\s*$([regex]::Escape($newBranch))$" -or
                 $_ -match "remotes/.+/$([regex]::Escape($newBranch))$"
             }
             if ($branchMatch) {
                 $branchExists = $true
                 Write-Host "Branch '$newBranch' already exists. Will create worktree for existing branch." -ForegroundColor Yellow
+                if ($BaseBranch) {
+                    Write-Host "Base branch '$BaseBranch' is not used for an existing branch." -ForegroundColor Yellow
+                }
             }
         }
     }
@@ -1139,12 +1343,13 @@ function New-GitWorktree {
     Write-Host "$defaultFolderName" -ForegroundColor DarkGray
     Write-Host ""
 
-    # Prompt for folder name with path injection protection
-    $folderNameInput = Read-Host "Enter folder name (press Enter to use default)"
+    # Prompt for the folder name unless it or the branch was passed
+    $folderNameInput = if ($Folder) { $Folder }
+                       elseif (-not $Branch) { Read-Host "Enter folder name (press Enter to use default)" }
     $folderName = if ([string]::IsNullOrWhiteSpace($folderNameInput)) {
         $defaultFolderName
     } else {
-        # Validate no path separators or traversal sequences
+        # Path injection protection: no path separators or traversal sequences
         if ($script:PathTraversalRegex.IsMatch($folderNameInput)) {
             Write-Error "Folder name cannot contain path separators or '..' sequences"
             return
@@ -1168,7 +1373,7 @@ function New-GitWorktree {
     Write-Host "$displayPath" -ForegroundColor White
     if (-not $branchExists) {
         Write-Host "  From: " -NoNewline -ForegroundColor Gray
-        Write-Host "$baseBranch" -ForegroundColor Green
+        Write-Host "$sourceBranch" -ForegroundColor Green
     }
     Write-Host ""
 
@@ -1176,10 +1381,10 @@ function New-GitWorktree {
     try {
         if ($branchExists) {
             # Branch exists, checkout existing branch
-            $output = git worktree add $newWorktreePath $newBranch 2>&1
+            $output = git -C "$RepositoryRoot" worktree add $newWorktreePath $newBranch 2>&1
         } else {
             # Branch doesn't exist, create new branch from base
-            $output = git worktree add -b $newBranch $newWorktreePath $baseBranch 2>&1
+            $output = git -C "$RepositoryRoot" worktree add -b $newBranch $newWorktreePath $sourceBranch 2>&1
         }
 
         $gitExitCode = $LASTEXITCODE
@@ -1249,18 +1454,22 @@ function New-GitWorktree {
             Write-Debug "Could not approve dotenv directory '$mappedPath': $_"
         }
 
-        # Initialize the worktree with dependencies
-        Initialize-GitWorktree -WorktreePath $displayPath
+        if (-not $NoInit) {
+            # Initialize the worktree with dependencies
+            Initialize-GitWorktree -WorktreePath $displayPath
 
-        # Revert any package-lock.json churn introduced by npm install
-        Reset-WorktreeLockFile -WorktreePath $displayPath
+            # Revert any package-lock.json churn introduced by npm install
+            Reset-WorktreeLockFile -WorktreePath $displayPath
+        }
 
-        # Switch to the new worktree
-        Set-Location $displayPath
-        Write-Host "Switched to: " -NoNewline -ForegroundColor Green
-        Write-Host "$displayPath" -ForegroundColor White
-        Write-Host "Branch: " -NoNewline -ForegroundColor Gray
-        Write-Host "$newBranch" -ForegroundColor Green
+        if (-not $NoSwitch) {
+            # Switch to the new worktree
+            Set-Location $displayPath
+            Write-Host "Switched to: " -NoNewline -ForegroundColor Green
+            Write-Host "$displayPath" -ForegroundColor White
+            Write-Host "Branch: " -NoNewline -ForegroundColor Gray
+            Write-Host "$newBranch" -ForegroundColor Green
+        }
     }
     catch {
         Write-Error "Failed to create worktree: $_"
@@ -1370,7 +1579,8 @@ function Remove-GitWorktree {
         the Git metadata is pruned and the tombstone is deleted. A folder left behind by
         an interrupted removal is no longer a valid worktree; the dirty check is skipped
         for it and, after confirmation, the stale metadata is pruned and the leftover
-        folder is deleted.
+        folder is deleted. With -NoPrompt nothing is asked: removal and cleanup proceed,
+        and a folder in use is an error.
 
     .PARAMETER SelectedWorktree
         The worktree object to remove.
@@ -1381,9 +1591,21 @@ function Remove-GitWorktree {
     .PARAMETER SelectedIndex
         Index of the selected worktree in the list.
 
+    .PARAMETER NoPrompt
+        Asks nothing. A folder in use writes an error naming the processes that reference
+        it, and nothing is changed.
+
+    .PARAMETER Force
+        Removes the worktree even when it has uncommitted changes, which are listed as a
+        warning.
+
     .EXAMPLE
         Remove-GitWorktree -SelectedWorktree $wt -AllWorktrees $all -SelectedIndex 1
         Removes the worktree at index 1.
+
+    .EXAMPLE
+        Remove-GitWorktree -SelectedWorktree $wt -AllWorktrees $all -SelectedIndex 1 -NoPrompt -Force
+        Removes the worktree at index 1 without prompting, discarding uncommitted changes.
 
     .OUTPUTS
         None. Removes the worktree from git and the file system.
@@ -1402,8 +1624,15 @@ function Remove-GitWorktree {
 
         [Parameter(Mandatory=$true)]
         [ValidateRange(0, [int]::MaxValue)]
-        [int]$SelectedIndex
+        [int]$SelectedIndex,
+
+        [switch]$NoPrompt,
+
+        [switch]$Force
     )
+
+    # Rename-Item and Remove-Item must not ask either, whatever the session preference is
+    if ($NoPrompt) { $ConfirmPreference = 'None' }
 
     Write-Host "`n" -NoNewline
     Write-Host ("=" * 80) -ForegroundColor Cyan
@@ -1455,7 +1684,10 @@ function Remove-GitWorktree {
                 return
             }
 
-            if ($status) {
+            if ($status -and $Force) {
+                Write-Warning "Removing a worktree with uncommitted changes:`n$($status -join "`n")"
+            }
+            elseif ($status) {
                 Write-Error "Worktree has uncommitted changes. Please commit or discard changes before removing."
                 Write-Host "`nUncommitted changes:" -ForegroundColor Yellow
                 Write-Host ($status | Out-String) -ForegroundColor DarkGray
@@ -1467,25 +1699,29 @@ function Remove-GitWorktree {
             return
         }
 
-        Write-Host "Are you sure you want to remove this worktree? " -NoNewline -ForegroundColor Yellow
-        Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
+        $question = "Are you sure you want to remove this worktree? "
     }
     else {
         $itemCount = @(Get-ChildItem -LiteralPath $worktreePath -Force -Recurse -ErrorAction SilentlyContinue).Count
         Write-Warning "This folder is a leftover from an interrupted removal and is no longer a valid worktree."
         Write-Host "$itemCount item(s) remain inside it." -ForegroundColor Yellow
-        Write-Host "Finish the cleanup? " -NoNewline -ForegroundColor Yellow
-        Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
+        $question = "Finish the cleanup? "
     }
 
-    $confirmation = Read-Host
+    if (-not $NoPrompt) {
+        Write-Host $question -NoNewline -ForegroundColor Yellow
+        Write-Host "(y/N): " -NoNewline -ForegroundColor Yellow
+        $confirmation = Read-Host
 
-    if ($confirmation -ne 'y' -and $confirmation -ne 'Y') {
-        Write-Host "Cancelled" -ForegroundColor Yellow
-        return
+        if ($confirmation -ne 'y' -and $confirmation -ne 'Y') {
+            Write-Host "Cancelled" -ForegroundColor Yellow
+            return
+        }
     }
 
     # Move the shell out of the way so it does not hold the folder
+    $startLocation = $PWD.ProviderPath
+    $startDirectory = [Environment]::CurrentDirectory
     $trimChars = [char[]]@('\', '/')
     $worktreeFull = ($worktreePath -replace '/', '\').TrimEnd($trimChars)
     $isInsideWorktree = {
@@ -1520,8 +1756,21 @@ function Remove-GitWorktree {
                 }
                 catch {
                     Write-Verbose "Rename failed: $_"
-                    Write-Host "`nThe worktree folder is in use. Nothing was changed." -ForegroundColor Red
                     $candidates = @(Get-WorktreeLockCandidates -Path $worktreePath)
+                    if ($NoPrompt) {
+                        # Put the shell back where it was
+                        Set-Location -LiteralPath $startLocation
+                        [Environment]::CurrentDirectory = $startDirectory
+                        $holders = if ($candidates.Count -gt 0) {
+                            "Processes referencing the folder: " +
+                            (($candidates | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }) -join ', ')
+                        } else {
+                            "No process referencing the folder was found; check open terminals and editors."
+                        }
+                        Write-Error "The worktree folder '$worktreePath' is in use. Nothing was changed. $holders"
+                        return
+                    }
+                    Write-Host "`nThe worktree folder is in use. Nothing was changed." -ForegroundColor Red
                     if ($candidates.Count -gt 0) {
                         Write-Host "Processes referencing the folder:" -ForegroundColor Yellow
                         foreach ($candidate in $candidates) {
