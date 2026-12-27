@@ -129,6 +129,13 @@ if (Test-Path $gitLocationPath) {
   Set-Alias -Name 'cdgit' -Value 'Set-GitLocation' -Scope Global -Force
 }
 
+# --- Claude Code launcher ---
+$claudeLauncherPath = Join-Path $PSScriptRoot "ClaudeLauncher.ps1"
+if (Test-Path $claudeLauncherPath) {
+  . $claudeLauncherPath
+  Set-Alias -Name 'claude' -Value 'Invoke-Claude' -Scope Global -Force
+}
+
 # --- Tab color hook (Windows Terminal only; no-ops elsewhere) ---
 $tabColorPath = Join-Path $PSScriptRoot "Scripts\Set-TabColorByPath.ps1"
 if (Test-Path $tabColorPath) {

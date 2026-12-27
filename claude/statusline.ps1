@@ -8,6 +8,13 @@
 # window bar (green below 70%, yellow to 89%, red from 90%), the session cost and
 # duration, and the five-hour rate limit when the payload carries it.
 #
+# When COLUMNS says line 1 and the route suffix of the model-router mod do not
+# fit, line 1 becomes two lines, the directory and then the rest:
+#   <dir>
+#   [wt:<name>]  (<branch> +S ~M)  <model>
+# A directory too wide for a line of its own shows as its last folder name. The
+# model stays on the line before the bar, where the mod appends the route.
+#
 # Must always exit 0: Claude Code discards the output on a non-zero exit. An
 # empty or invalid payload prints nothing.
 
@@ -59,8 +66,24 @@ if ($dir -and (Get-Command git -CommandType Application -ErrorAction Ignore)) {
     }
 }
 
-$place = @($shownDir; if ($worktree) { "${DIM}[wt:$worktree]${RESET}" }) -ne '' -join ' '
-Write-Host (@($place, $gitPart, $model) -ne $null -ne '' -join '  ')
+$wtPart = if ($worktree) { "${DIM}[wt:$worktree]${RESET}" }
+$place  = @($shownDir, $wtPart) -ne $null -ne '' -join ' '
+$line1  = @($place, $gitPart, $model) -ne $null -ne '' -join '  '
+$rest   = @($wtPart, $gitPart, $model) -ne $null -ne '' -join '  '
+
+# Claude Code sets COLUMNS to the terminal width. It cuts off a status line that
+# is within 4 cells of it, and 16 is the width of the suffix ' -> sonnet - exec'.
+$columns = 0
+$split = [int]::TryParse($env:COLUMNS, [ref]$columns) -and $columns -gt 0 -and $dir -and $rest -and
+    (($line1 -replace "$ESC\[[0-9;]*m").Length + 16) -gt ($columns - 4)
+if ($split) {
+    $leaf = @($dir -split '[\\/]' -ne '')[-1]
+    Write-Host ($shownDir.Length -gt ($columns - 4) -and $leaf ? $leaf : $shownDir)
+    Write-Host $rest
+}
+else {
+    Write-Host $line1
+}
 
 $pct = Get-Floor $data.context_window.used_percentage
 $barColor = if ($pct -ge 90) { $RED } elseif ($pct -ge 70) { $YELLOW } else { $GREEN }

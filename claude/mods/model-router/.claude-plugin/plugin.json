@@ -1,0 +1,46 @@
+{
+  "name": "model-router",
+  "version": "0.2.1",
+  "description": "Sends planning requests, plan-execution requests and all other requests to separate models",
+  "userConfig": {
+    "planModel": {
+      "type": "string",
+      "title": "Planning model",
+      "description": "Model for requests made in plan mode. \"session\" keeps the session's model.",
+      "default": "fable"
+    },
+    "planEffort": {
+      "type": "string",
+      "title": "Planning effort",
+      "description": "Effort for requests made in plan mode. \"session\" keeps the level Claude Code chose.",
+      "default": "session",
+      "options": ["session", "low", "medium", "high", "xhigh", "max"]
+    },
+    "execModel": {
+      "type": "string",
+      "title": "Execution model",
+      "description": "Model for requests that execute an approved plan, up to the next typed prompt. \"session\" keeps the session's model.",
+      "default": "sonnet"
+    },
+    "execEffort": {
+      "type": "string",
+      "title": "Execution effort",
+      "description": "Effort for requests that execute an approved plan. \"session\" keeps the level Claude Code chose.",
+      "default": "medium",
+      "options": ["session", "low", "medium", "high", "xhigh", "max"]
+    },
+    "baseModel": {
+      "type": "string",
+      "title": "Base model",
+      "description": "Model for every other request. \"session\" keeps the session's model.",
+      "default": "session"
+    },
+    "baseEffort": {
+      "type": "string",
+      "title": "Base effort",
+      "description": "Effort for every other request. \"session\" keeps the level Claude Code chose.",
+      "default": "session",
+      "options": ["session", "low", "medium", "high", "xhigh", "max"]
+    }
+  }
+}
